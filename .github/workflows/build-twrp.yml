@@ -16,7 +16,7 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Pool / and /mnt Into One 145 GB Drive (/mnt/twrp) + 8 GB Swap
+      - name: Pool / and /mnt Dynamically + Move Runner Logs to /mnt
         run: |
           set -x
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /usr/share/swift /usr/local/.ghcup /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell
@@ -24,9 +24,14 @@ jobs:
           sudo fallocate -l 8G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
-          # Create two sparse loopback files across / and /mnt and stripe them with LVM
-          sudo fallocate -l 52G /disk1.img
-          sudo fallocate -l 55G /mnt/disk2.img
+          # Move runner diag logs onto /mnt so /home/runner never runs out of log space
+          mkdir -p /mnt/runner_diag
+          sudo mount --bind /mnt/runner_diag /home/runner/actions-runner/extracted/_diag || true
+          # Dynamically calculate available GB on / and /mnt, leaving 12 GB safety buffer on /
+          ROOT_AVAIL_GB=$(( $(df --output=avail -BG / | tail -n 1 | tr -dc '0-9') - 12 ))
+          MNT_AVAIL_GB=$(( $(df --output=avail -BG /mnt | tail -n 1 | tr -dc '0-9') - 4 ))
+          sudo fallocate -l "${ROOT_AVAIL_GB}G" /disk1.img
+          sudo fallocate -l "${MNT_AVAIL_GB}G" /mnt/disk2.img
           LOOP1=$(sudo losetup -f --show /disk1.img)
           LOOP2=$(sudo losetup -f --show /mnt/disk2.img)
           sudo pvcreate $LOOP1 $LOOP2
@@ -36,7 +41,7 @@ jobs:
           sudo mkdir -p /mnt/twrp
           sudo mount /dev/vg_twrp/lv_twrp /mnt/twrp
           sudo chown -R $USER:$USER /mnt/twrp
-          df -h /mnt/twrp
+          df -h / /mnt /mnt/twrp
 
       - name: Install Dependencies & twrpdtgen
         run: |
