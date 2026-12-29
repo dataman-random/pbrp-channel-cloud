@@ -87,7 +87,9 @@ jobs:
           cd ~/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
-          lunch twrp_channel-eng
+          REL_TARGET=$(ls build/release/build_config/*.scl 2>/dev/null | head -n 1 | xargs -r basename -s .scl)
+          REL_TARGET=${REL_TARGET:-ap2a}
+          lunch "twrp_channel-${REL_TARGET}-eng" || lunch "twrp_channel-trunk_staging-eng" || lunch "twrp_channel-ap2a-eng"
           mka -j$(nproc) showcommands bootimage
 
       - name: Upload Compiled Android 15 TWRP boot.img
