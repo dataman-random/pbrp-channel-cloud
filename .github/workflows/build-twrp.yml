@@ -2,24 +2,16 @@ name: Build TWRP for Moto G7 Play (Android 15 / LineageOS 22.2)
 
 on:
   workflow_dispatch:
-    inputs:
-      manifest_branch:
-        description: 'TWRP Minimal Manifest Branch (twrp-14.1 for Android 15)'
-        required: true
-        type: choice
-        default: 'twrp-14.1'
-        options:
-          - 'twrp-14.1'
-          - 'twrp-12.1'
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     env:
-      TMPDIR: /mnt/tmp
+      MANIFEST_BRANCH: twrp-14.1
+      CLANG_TAG: android-14.0.0_r67
       OUT_DIR: /home/runner/twrp_out
     steps:
-      - name: Free Maximum Disk Space on / (~38 GB reclaimed)
+      - name: Free disk space
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -30,69 +22,85 @@ jobs:
           docker-images: true
           swap-storage: true
 
-      - name: Setup /mnt/twrp, 4 GB Swap & Dependencies
+      - name: Setup directories, swap and dependencies
         run: |
+          df -h / /mnt
           sudo fallocate -l 4G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
           sudo mkdir -p /mnt/twrp /mnt/tmp && sudo chown -R $USER:$USER /mnt/twrp /mnt/tmp
-          mkdir -p /home/runner/twrp_out
+          mkdir -p "$OUT_DIR"
+          echo "TMPDIR=/mnt/tmp" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
-          df -h
 
-      - name: Checkout Repo (with boot.img)
+      - name: Checkout repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync Slimmed TWRP Manifest on /mnt/twrp (~28 GB)
+      - name: Sync slimmed TWRP manifest
         run: |
           cd /mnt/twrp
           git config --global user.name "GitHub Actions"
           git config --global user.email "actions@github.com"
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b ${{ github.event.inputs.manifest_branch }}
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b "$MANIFEST_BRANCH"
           mkdir -p .repo/local_manifests
           cat << 'EOF' > .repo/local_manifests/slim.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
-            <remove-project name="platform/prebuilts/clang/host/linux-x86" />
-            <remove-project name="platform/prebuilts/sdk" />
-            <remove-project name="platform/prebuilts/tools" />
-            <remove-project name="platform/prebuilts/rust" />
-            <remove-project name="platform/prebuilts/vndk/v29" />
-            <remove-project name="platform/prebuilts/vndk/v30" />
-            <remove-project name="platform/prebuilts/vndk/v31" />
-            <remove-project name="platform/prebuilts/vndk/v32" />
-            <remove-project name="platform/prebuilts/vndk/v33" />
-            <remove-project name="platform/prebuilts/vndk/v34" />
+            <remove-project name="platform/prebuilts/clang/host/linux-x86" optional="true" />
+            <remove-project name="platform/prebuilts/sdk" optional="true" />
+            <remove-project name="platform/prebuilts/tools" optional="true" />
+            <remove-project name="platform/prebuilts/rust" optional="true" />
+            <remove-project name="platform/prebuilts/vndk/v29" optional="true" />
+            <remove-project name="platform/prebuilts/vndk/v30" optional="true" />
+            <remove-project name="platform/prebuilts/vndk/v31" optional="true" />
+            <remove-project name="platform/prebuilts/vndk/v32" optional="true" />
+            <remove-project name="platform/prebuilts/vndk/v33" optional="true" />
+            <remove-project name="platform/prebuilts/vndk/v34" optional="true" />
           </manifest>
           EOF
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-          rm -rf /mnt/twrp/.repo /mnt/twrp/cts /mnt/twrp/test /mnt/twrp/docs
-          df -h
+          rm -rf /mnt/twrp/.repo
+          df -h / /mnt
 
-      - name: Sparse-Clone ONLY Active Clang & SDK APIs (~6.5 GB)
+      - name: Sparse-clone the Clang the tree expects, plus SDK APIs
         run: |
-          mkdir -p /mnt/twrp/prebuilts/clang/host
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 /mnt/twrp/prebuilts/clang/host/linux-x86
-          cd /mnt/twrp/prebuilts/clang/host/linux-x86
+          CLANG_VER=$(grep -oP 'ClangDefaultVersion\s*=\s*"\Kclang-r[0-9a-z]+' /mnt/twrp/build/soong/cc/config/global.go)
+          echo "Tree expects $CLANG_VER"
+
+          CLANG_DIR=/mnt/twrp/prebuilts/clang/host/linux-x86
+          mkdir -p "$(dirname "$CLANG_DIR")"
+          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b "$CLANG_TAG" https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 "$CLANG_DIR"
+          cd "$CLANG_DIR"
+          if ! git ls-tree --name-only HEAD | grep -qx "$CLANG_VER"; then
+            echo "::error::$CLANG_VER is not in $CLANG_TAG. Available:"
+            git ls-tree --name-only HEAD | grep '^clang-'
+            exit 1
+          fi
           git sparse-checkout init --cone
-          git sparse-checkout set clang-r510928 soong
-          git checkout android-14.0.0_r67
+          git sparse-checkout set "$CLANG_VER" soong
+          git checkout "$CLANG_TAG"
           rm -rf .git
 
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/sdk /mnt/twrp/prebuilts/sdk
-          cd /mnt/twrp/prebuilts/sdk
+          SDK_DIR=/mnt/twrp/prebuilts/sdk
+          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b "$CLANG_TAG" https://android.googlesource.com/platform/prebuilts/sdk "$SDK_DIR"
+          cd "$SDK_DIR"
           git sparse-checkout init --cone
           git sparse-checkout set api 34 current
-          git checkout android-14.0.0_r67
+          git checkout "$CLANG_TAG"
           rm -rf .git
-          df -h
+          df -h / /mnt
 
-      - name: Generate Device Tree from Android 15 boot.img
+      - name: Generate device tree from boot.img
         run: |
           python3 -m twrpdtgen boot.img -o /mnt/twrp/device
           DEV_DIR=/mnt/twrp/device/motorola/channel
+          if [ ! -d "$DEV_DIR" ]; then
+            echo "::error::No device tree at $DEV_DIR. Generated:"
+            find /mnt/twrp/device -name BoardConfig.mk
+            exit 1
+          fi
           if [ -f "$DEV_DIR/omni_channel.mk" ]; then
             mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/twrp_channel.mk"
             sed -i 's/omni_channel/twrp_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk"
@@ -109,14 +117,21 @@ jobs:
         run: |
           cd /mnt/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
+          set +e
           source build/envsetup.sh
-          REL_TARGET=$(ls build/release/build_config/*.scl 2>/dev/null | head -n 1 | xargs -r basename -s .scl)
-          REL_TARGET=${REL_TARGET:-ap2a}
-          lunch "twrp_channel-${REL_TARGET}-eng" || lunch "twrp_channel-trunk_staging-eng" || lunch "twrp_channel-ap2a-eng"
+          lunch twrp_channel-ap2a-eng || lunch twrp_channel-trunk_staging-eng || lunch twrp_channel-eng
+          LUNCH_STATUS=$?
+          set -e
+          [ "$LUNCH_STATUS" -eq 0 ] || { echo "::error::lunch failed"; exit 1; }
           mka -j2 bootimage
 
-      - name: Upload Compiled Android 15 TWRP boot.img
+      - name: Show disk usage
+        if: always()
+        run: df -h / /mnt
+
+      - name: Upload TWRP boot.img
         uses: actions/upload-artifact@v4
         with:
           name: twrp-channel-android15-boot
           path: /home/runner/twrp_out/target/product/channel/boot.img
+          if-no-files-found: error
