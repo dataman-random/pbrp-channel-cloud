@@ -30,7 +30,7 @@ jobs:
           set -x
           mkdir -p ~/disk1 ~/twrp
           sudo mkdir -p /mnt/disk2 && sudo chown -R $USER:$USER /mnt/disk2
-          mergerfs -o defaults,allow_other,use_ino,category.create=mfs ~/disk1:/mnt/disk2 ~/twrp
+          mergerfs -o defaults,use_ino,category.create=mfs ~/disk1:/mnt/disk2 ~/twrp
           df -h ~/twrp
 
       - name: Checkout Repo (with boot.img)
