@@ -49,6 +49,7 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <remove-project name="platform/prebuilts/clang/host/linux-x86" />
+            <remove-project name="platform/prebuilts/sdk" />
             <remove-project name="platform/prebuilts/tools" />
             <remove-project name="platform/prebuilts/rust" />
             <remove-project name="platform/prebuilts/vndk/v29" />
@@ -60,10 +61,10 @@ jobs:
           </manifest>
           EOF
           repo sync --verbose -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-          rm -rf ~/twrp/.repo ~/twrp/cts ~/twrp/test ~/twrp/docs ~/twrp/prebuilts/sdk/[1-9] ~/twrp/prebuilts/sdk/1[0-9] ~/twrp/prebuilts/sdk/2[0-9] ~/twrp/prebuilts/sdk/3[0-2]
+          rm -rf ~/twrp/.repo ~/twrp/cts ~/twrp/test ~/twrp/docs
           df -h
 
-      - name: Sparse-Clone ONLY Active Clang Toolchain (~5 GB on /mnt)
+      - name: Sparse-Clone ONLY Active Clang & SDK APIs (~6.5 GB on /mnt)
         run: |
           set -x
           mkdir -p ~/twrp/prebuilts/clang/host
@@ -71,6 +72,13 @@ jobs:
           cd ~/twrp/prebuilts/clang/host/linux-x86
           git sparse-checkout init --cone
           git sparse-checkout set clang-r510928 soong
+          git checkout android-14.0.0_r67
+          rm -rf .git
+
+          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/sdk ~/twrp/prebuilts/sdk
+          cd ~/twrp/prebuilts/sdk
+          git sparse-checkout init --cone
+          git sparse-checkout set api 34 current
           git checkout android-14.0.0_r67
           rm -rf .git
           df -h
