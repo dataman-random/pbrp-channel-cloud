@@ -24,6 +24,7 @@ jobs:
 
       - name: Setup directories, swap and dependencies
         run: |
+          sudo rm -rf /usr/share/swift /usr/share/miniconda /usr/local/julia*
           df -h / /mnt
           sudo fallocate -l 4G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
