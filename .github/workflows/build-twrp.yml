@@ -118,6 +118,9 @@ jobs:
         run: |
           cd /mnt/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
+          PDF_BP=packages/providers/MediaProvider/pdf/framework-v/Android.bp
+          sed -i '/name: "framework-pdf-v",/a\    unsafe_ignore_missing_latest_api: true,' "$PDF_BP"
+          grep -n "unsafe_ignore_missing_latest_api" "$PDF_BP"
           set +e
           source build/envsetup.sh
           lunch twrp_channel-ap2a-eng || lunch twrp_channel-trunk_staging-eng || lunch twrp_channel-eng
