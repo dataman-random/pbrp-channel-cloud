@@ -16,7 +16,7 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Maximize Disk Space & Bind-Mount /mnt
+      - name: Pool / and /mnt Into One 145 GB Drive (/mnt/twrp) + 8 GB Swap
         run: |
           set -x
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /usr/share/swift /usr/local/.ghcup /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell
@@ -24,28 +24,34 @@ jobs:
           sudo fallocate -l 8G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
-          free -h
-          mkdir -p ~/twrp/.repo ~/twrp/prebuilts ~/twrp/out ~/twrp/external ~/twrp/frameworks
-          sudo mkdir -p /mnt/repo /mnt/prebuilts /mnt/out /mnt/external /mnt/frameworks
-          sudo chown -R $USER:$USER /mnt/repo /mnt/prebuilts /mnt/out /mnt/external /mnt/frameworks
-          sudo mount --bind /mnt/repo ~/twrp/.repo
-          sudo mount --bind /mnt/prebuilts ~/twrp/prebuilts
-          sudo mount --bind /mnt/out ~/twrp/out
-          sudo mount --bind /mnt/external ~/twrp/external
-          sudo mount --bind /mnt/frameworks ~/twrp/frameworks
+          # Create two sparse loopback files across / and /mnt and stripe them with LVM
+          sudo fallocate -l 75G /disk1.img
+          sudo fallocate -l 62G /mnt/disk2.img
+          LOOP1=$(sudo losetup -f --show /disk1.img)
+          LOOP2=$(sudo losetup -f --show /mnt/disk2.img)
+          sudo pvcreate $LOOP1 $LOOP2
+          sudo vgcreate vg_twrp $LOOP1 $LOOP2
+          sudo lvcreate -l 100%FREE -n lv_twrp vg_twrp
+          sudo mkfs.ext4 -F /dev/vg_twrp/lv_twrp
+          sudo mkdir -p /mnt/twrp
+          sudo mount /dev/vg_twrp/lv_twrp /mnt/twrp
+          sudo chown -R $USER:$USER /mnt/twrp
+          df -h /mnt/twrp
+
+      - name: Install Dependencies & twrpdtgen
+        run: |
+          set -x
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install -v twrpdtgen
-          df -h
-
 
       - name: Checkout Repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync Slimmed TWRP Manifest
+      - name: Sync Slimmed TWRP Manifest on 145 GB Volume
         run: |
           set -x
-          cd ~/twrp
+          cd /mnt/twrp
           git config --global user.name "GitHub Actions"
           git config --global user.email "actions@github.com"
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b ${{ github.event.inputs.manifest_branch }}
@@ -66,35 +72,33 @@ jobs:
           </manifest>
           EOF
           repo sync --verbose -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-          sudo umount ~/twrp/.repo
-          sudo rm -rf /mnt/repo ~/twrp/cts ~/twrp/test ~/twrp/docs
-          df -h
+          rm -rf /mnt/twrp/.repo /mnt/twrp/cts /mnt/twrp/test /mnt/twrp/docs
+          df -h /mnt/twrp
 
-
-      - name: Sparse-Clone ONLY Active Clang & SDK APIs (~6.5 GB on /mnt)
+      - name: Sparse-Clone ONLY Active Clang & SDK APIs (~6.5 GB)
         run: |
           set -x
-          mkdir -p ~/twrp/prebuilts/clang/host
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 ~/twrp/prebuilts/clang/host/linux-x86
-          cd ~/twrp/prebuilts/clang/host/linux-x86
+          mkdir -p /mnt/twrp/prebuilts/clang/host
+          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 /mnt/twrp/prebuilts/clang/host/linux-x86
+          cd /mnt/twrp/prebuilts/clang/host/linux-x86
           git sparse-checkout init --cone
           git sparse-checkout set clang-r510928 soong
           git checkout android-14.0.0_r67
           rm -rf .git
 
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/sdk ~/twrp/prebuilts/sdk
-          cd ~/twrp/prebuilts/sdk
+          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/sdk /mnt/twrp/prebuilts/sdk
+          cd /mnt/twrp/prebuilts/sdk
           git sparse-checkout init --cone
           git sparse-checkout set api 34 current
           git checkout android-14.0.0_r67
           rm -rf .git
-          df -h
+          df -h /mnt/twrp
 
       - name: Generate Device Tree from Android 15 boot.img
         run: |
           set -x
-          python3 -m twrpdtgen boot.img -o ~/twrp/device
-          DEV_DIR=~/twrp/device/motorola/channel
+          python3 -m twrpdtgen boot.img -o /mnt/twrp/device
+          DEV_DIR=/mnt/twrp/device/motorola/channel
           if [ -f "$DEV_DIR/omni_channel.mk" ]; then
             mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/twrp_channel.mk"
             sed -i 's/omni_channel/twrp_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk"
@@ -111,7 +115,7 @@ jobs:
       - name: Compile TWRP boot.img (Verbose)
         run: |
           set -x
-          cd ~/twrp
+          cd /mnt/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
           REL_TARGET=$(ls build/release/build_config/*.scl 2>/dev/null | head -n 1 | xargs -r basename -s .scl)
@@ -123,4 +127,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: twrp-channel-android15-boot
-          path: ~/twrp/out/target/product/channel/boot.img
+          path: /mnt/twrp/out/target/product/channel/boot.img
