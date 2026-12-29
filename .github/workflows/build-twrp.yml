@@ -81,11 +81,13 @@ jobs:
             mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/twrp_channel.mk"
             sed -i 's/omni_channel/twrp_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk"
           fi
+          sed -i 's|vendor/omni/config/common.mk|vendor/twrp/config/common.mk|g' "$DEV_DIR/twrp_channel.mk"
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
           grep -q "TW_THEME" "$BOARD_CFG" || echo "TW_THEME := portrait_hdpi" >> "$BOARD_CFG"
           grep -q "TW_EXCLUDE_DEFAULT_USB_INIT" "$BOARD_CFG" || echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
-          cat "$DEV_DIR/AndroidProducts.mk" "$BOARD_CFG"
+          cat "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk" "$BOARD_CFG"
+
 
 
       - name: Compile TWRP boot.img (Verbose)
