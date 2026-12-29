@@ -62,14 +62,13 @@ jobs:
         run: |
           set -x
           mkdir -p ~/twrp/prebuilts/clang/host
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 ~/twrp/prebuilts/clang/host/linux-x86
+          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://googlesource.com ~/twrp/prebuilts/clang/host/linux-x86
           cd ~/twrp/prebuilts/clang/host/linux-x86
           git sparse-checkout init --cone
-          git sparse-checkout set clang-r498229b soong
+          git sparse-checkout set clang-r510928 soong
           git checkout android-14.0.0_r67
           rm -rf .git
           df -h
-
 
       
       - name: Generate Device Tree from Android 15 boot.img
