@@ -35,6 +35,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
+          # Compressed swap held in RAM: extra memory without using disk
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe zram
+          ZRAM_DEV=$(sudo zramctl --find --algorithm zstd --size 8G)
+          sudo mkswap "$ZRAM_DEV"
+          sudo swapon -p 100 "$ZRAM_DEV"
+          free -h
 
       - name: Checkout repo (with boot.img)
         uses: actions/checkout@v4
@@ -141,6 +148,10 @@ jobs:
           LUNCH_STATUS=$?
           set -e
           [ "$LUNCH_STATUS" -eq 0 ] || { echo "::error::lunch failed"; exit 1; }
+          # Log memory and disk every minute so a killed run shows why
+          (while true; do date; free -h; df -h /; sleep 60; done) &
+          MONITOR=$!
+          trap 'kill $MONITOR' EXIT
           mka -j2 bootimage
 
       - name: Show disk usage
