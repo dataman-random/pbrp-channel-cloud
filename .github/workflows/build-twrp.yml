@@ -93,7 +93,6 @@ jobs:
           cat "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk" "$DEV_DIR/device.mk" "$BOARD_CFG"
 
       
-
       - name: Compile TWRP boot.img (Verbose)
         run: |
           set -x
@@ -103,8 +102,9 @@ jobs:
           REL_TARGET=$(ls build/release/build_config/*.scl 2>/dev/null | head -n 1 | xargs -r basename -s .scl)
           REL_TARGET=${REL_TARGET:-ap2a}
           lunch "twrp_channel-${REL_TARGET}-eng" || lunch "twrp_channel-trunk_staging-eng" || lunch "twrp_channel-ap2a-eng"
-          mka -j$(nproc) showcommands bootimage
+          mka -j$(nproc) bootimage
 
+      
       - name: Upload Compiled Android 15 TWRP boot.img
         uses: actions/upload-artifact@v4
         with:
