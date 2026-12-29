@@ -71,12 +71,12 @@ jobs:
           rm -rf .git
           df -h
 
+      
       - name: Generate Device Tree from Android 15 boot.img
         run: |
           set -x
-          python3 -m twrpdtgen boot.img -o ~/twrp/device/motorola/channel
+          python3 -m twrpdtgen boot.img -o ~/twrp/device
           DEV_DIR=~/twrp/device/motorola/channel
-          # Rename omni_channel -> twrp_channel if twrpdtgen used omni_ prefix
           if [ -f "$DEV_DIR/omni_channel.mk" ]; then
             mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/twrp_channel.mk"
             sed -i 's/omni_channel/twrp_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk"
