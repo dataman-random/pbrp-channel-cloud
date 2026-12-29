@@ -44,7 +44,6 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <remove-project name="platform/prebuilts/clang/host/linux-x86" />
-            <remove-project name="platform/prebuilts/sdk" />
             <remove-project name="platform/prebuilts/tools" />
             <remove-project name="platform/prebuilts/rust" />
             <remove-project name="platform/prebuilts/vndk/v29" />
