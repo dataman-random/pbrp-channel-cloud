@@ -24,7 +24,7 @@ jobs:
 
       - name: Setup directories, swap and dependencies
         run: |
-          sudo rm -rf /usr/share/swift /usr/share/miniconda /usr/local/julia*
+          sudo rm -rf /usr/share/swift /usr/share/miniconda /usr/local/julia* /usr/lib/jvm /usr/lib/llvm-* /usr/local/lib/node_modules /usr/local/share/boost /usr/local/aws-cli /opt/az
           df -h / /mnt
           sudo fallocate -l 4G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
@@ -88,9 +88,11 @@ jobs:
           git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b "$CLANG_TAG" https://android.googlesource.com/platform/prebuilts/sdk "$SDK_DIR"
           cd "$SDK_DIR"
           git sparse-checkout init --cone
-          git sparse-checkout set api 34 current
+          git sparse-checkout set api current tools $(git ls-tree -d --name-only HEAD | grep -E '^[0-9]+$')
           git checkout "$CLANG_TAG"
           rm -rf .git
+          find . -xtype l -print -delete
+          du -sh "$CLANG_DIR" "$SDK_DIR"
           df -h / /mnt
 
       - name: Generate device tree from boot.img
