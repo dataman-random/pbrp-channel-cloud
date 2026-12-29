@@ -15,8 +15,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    steps:   
-      - name: Maximize Disk Space & Bind-Mount /mnt to prebuilts
+    steps:
+      - name: Maximize Disk Space & Bind-Mount /mnt to prebuilts + out
         run: |
           set -x
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /usr/share/swift /usr/local/.ghcup /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell
@@ -25,20 +25,19 @@ jobs:
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
           free -h
-          mkdir -p ~/twrp/prebuilts
-          sudo mkdir -p /mnt/prebuilts && sudo chown -R $USER:$USER /mnt/prebuilts
+          mkdir -p ~/twrp/prebuilts ~/twrp/out
+          sudo mkdir -p /mnt/prebuilts /mnt/out && sudo chown -R $USER:$USER /mnt/prebuilts /mnt/out
           sudo mount --bind /mnt/prebuilts ~/twrp/prebuilts
+          sudo mount --bind /mnt/out ~/twrp/out
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install -v twrpdtgen
           df -h
 
-
-
       - name: Checkout Repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync Slimmed TWRP Manifest (~22 GB on /)
+      - name: Sync Slimmed TWRP Manifest
         run: |
           set -x
           cd ~/twrp
@@ -61,10 +60,8 @@ jobs:
           </manifest>
           EOF
           repo sync --verbose -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-          # Free ~15 GB on / and /mnt before building
           rm -rf ~/twrp/.repo ~/twrp/cts ~/twrp/test ~/twrp/docs ~/twrp/prebuilts/sdk/[1-9] ~/twrp/prebuilts/sdk/1[0-9] ~/twrp/prebuilts/sdk/2[0-9] ~/twrp/prebuilts/sdk/3[0-2]
           df -h
-
 
       - name: Sparse-Clone ONLY Active Clang Toolchain (~5 GB on /mnt)
         run: |
@@ -78,7 +75,6 @@ jobs:
           rm -rf .git
           df -h
 
-      
       - name: Generate Device Tree from Android 15 boot.img
         run: |
           set -x
@@ -89,7 +85,6 @@ jobs:
             sed -i 's/omni_channel/twrp_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk"
           fi
           sed -i 's|vendor/omni/config/common.mk|vendor/twrp/config/common.mk|g' "$DEV_DIR/twrp_channel.mk"
-          # Replace obsolete PRODUCT_STATIC_BOOT_CONTROL_HAL with PRODUCT_PACKAGES (preserves backslash continuation)
           sed -i 's/PRODUCT_STATIC_BOOT_CONTROL_HAL/PRODUCT_PACKAGES/g' "$DEV_DIR/device.mk"
           echo "[]" > "$DEV_DIR/twrp.dependencies"
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
@@ -98,7 +93,6 @@ jobs:
           grep -q "TW_EXCLUDE_DEFAULT_USB_INIT" "$BOARD_CFG" || echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
           cat "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk" "$DEV_DIR/device.mk" "$BOARD_CFG"
 
-      
       - name: Compile TWRP boot.img (Verbose)
         run: |
           set -x
@@ -110,7 +104,6 @@ jobs:
           lunch "twrp_channel-${REL_TARGET}-eng" || lunch "twrp_channel-trunk_staging-eng" || lunch "twrp_channel-ap2a-eng"
           mka -j2 bootimage
 
-      
       - name: Upload Compiled Android 15 TWRP boot.img
         uses: actions/upload-artifact@v4
         with:
