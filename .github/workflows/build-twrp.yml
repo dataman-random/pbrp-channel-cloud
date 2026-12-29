@@ -17,11 +17,12 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       TMPDIR: /mnt/tmp
+      OUT_DIR: /home/runner/twrp_out
     steps:
-      - name: Free Maximum Disk Space on / (~35 GB reclaimed)
+      - name: Free Maximum Disk Space on / (~38 GB reclaimed)
         uses: jlumbroso/free-disk-space@main
         with:
-          tool-cache: false
+          tool-cache: true
           android: true
           dotnet: true
           haskell: true
@@ -35,6 +36,7 @@ jobs:
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
           sudo mkdir -p /mnt/twrp /mnt/tmp && sudo chown -R $USER:$USER /mnt/twrp /mnt/tmp
+          mkdir -p /home/runner/twrp_out
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
@@ -43,7 +45,7 @@ jobs:
       - name: Checkout Repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync Slimmed TWRP Manifest on /mnt/twrp
+      - name: Sync Slimmed TWRP Manifest on /mnt/twrp (~28 GB)
         run: |
           cd /mnt/twrp
           git config --global user.name "GitHub Actions"
@@ -117,4 +119,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: twrp-channel-android15-boot
-          path: /mnt/twrp/out/target/product/channel/boot.img
+          path: /home/runner/twrp_out/target/product/channel/boot.img
