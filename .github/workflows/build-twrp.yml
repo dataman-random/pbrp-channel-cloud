@@ -25,8 +25,8 @@ jobs:
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
           # Create two sparse loopback files across / and /mnt and stripe them with LVM
-          sudo fallocate -l 75G /disk1.img
-          sudo fallocate -l 62G /mnt/disk2.img
+          sudo fallocate -l 52G /disk1.img
+          sudo fallocate -l 55G /mnt/disk2.img
           LOOP1=$(sudo losetup -f --show /disk1.img)
           LOOP2=$(sudo losetup -f --show /mnt/disk2.img)
           sudo pvcreate $LOOP1 $LOOP2
@@ -71,7 +71,7 @@ jobs:
             <remove-project name="platform/prebuilts/vndk/v34" />
           </manifest>
           EOF
-          repo sync --verbose -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
+          repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
           rm -rf /mnt/twrp/.repo /mnt/twrp/cts /mnt/twrp/test /mnt/twrp/docs
           df -h /mnt/twrp
 
