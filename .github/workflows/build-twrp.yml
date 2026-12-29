@@ -21,7 +21,7 @@ jobs:
           set -x
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /usr/share/swift /usr/local/.ghcup /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell
           sudo docker image prune --all --force || true
-          sudo fallocate -l 16G /mnt/swapfile
+          sudo fallocate -l 8G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
           free -h
@@ -34,10 +34,11 @@ jobs:
           df -h
 
 
+
       - name: Checkout Repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync Slimmed TWRP Manifest (~28 GB on /)
+      - name: Sync Slimmed TWRP Manifest (~22 GB on /)
         run: |
           set -x
           cd ~/twrp
@@ -60,8 +61,10 @@ jobs:
           </manifest>
           EOF
           repo sync --verbose -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-          rm -rf ~/twrp/.repo
+          # Free ~15 GB on / and /mnt before building
+          rm -rf ~/twrp/.repo ~/twrp/cts ~/twrp/test ~/twrp/docs ~/twrp/prebuilts/sdk/[1-9] ~/twrp/prebuilts/sdk/1[0-9] ~/twrp/prebuilts/sdk/2[0-9] ~/twrp/prebuilts/sdk/3[0-2]
           df -h
+
 
       - name: Sparse-Clone ONLY Active Clang Toolchain (~5 GB on /mnt)
         run: |
