@@ -60,7 +60,7 @@ jobs:
         run: |
           set -x
           mkdir -p ~/twrp/prebuilts/clang/host
-          git clone --depth=1 --single-branch -b android-14.0.0_r67 https://googlesource.com ~/twrp/prebuilts/clang/host/linux-x86
+          git clone --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 ~/twrp/prebuilts/clang/host/linux-x86
           rm -rf ~/twrp/prebuilts/clang/host/linux-x86/.git
           df -h
 
