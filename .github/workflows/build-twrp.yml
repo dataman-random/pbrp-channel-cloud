@@ -36,11 +36,15 @@ jobs:
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
           # Compressed swap held in RAM: extra memory without using disk
-          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          sudo modprobe zram
-          ZRAM_DEV=$(sudo zramctl --find --algorithm zstd --size 8G)
-          sudo mkswap "$ZRAM_DEV"
-          sudo swapon -p 100 "$ZRAM_DEV"
+          (
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" &&
+            sudo modprobe zram &&
+            ZRAM_DEV=/dev/zram$(sudo cat /sys/class/zram-control/hot_add) &&
+            sudo zramctl "$ZRAM_DEV" --algorithm zstd --size 8G &&
+            sudo mkswap "$ZRAM_DEV" &&
+            sudo swapon -p 100 "$ZRAM_DEV"
+          ) || echo "::warning::zram setup failed, continuing without it"
+          swapon --show
           free -h
 
       - name: Checkout repo (with boot.img)
