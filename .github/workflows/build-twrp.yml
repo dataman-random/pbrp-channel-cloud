@@ -15,15 +15,26 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    env:
+      TMPDIR: /mnt/tmp
     steps:
-      - name: Clean Disk & Create /mnt/twrp
+      - name: Free Maximum Disk Space on / (~35 GB reclaimed)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Setup /mnt/twrp, 4 GB Swap & Dependencies
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /usr/share/swift /usr/local/.ghcup /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell
-          sudo docker image prune --all --force || true
-          sudo fallocate -l 8G /mnt/swapfile
+          sudo fallocate -l 4G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
-          sudo mkdir -p /mnt/twrp && sudo chown -R $USER:$USER /mnt/twrp
+          sudo mkdir -p /mnt/twrp /mnt/tmp && sudo chown -R $USER:$USER /mnt/twrp /mnt/tmp
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
@@ -32,7 +43,7 @@ jobs:
       - name: Checkout Repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync Slimmed TWRP Manifest
+      - name: Sync Slimmed TWRP Manifest on /mnt/twrp
         run: |
           cd /mnt/twrp
           git config --global user.name "GitHub Actions"
@@ -58,7 +69,7 @@ jobs:
           rm -rf /mnt/twrp/.repo /mnt/twrp/cts /mnt/twrp/test /mnt/twrp/docs
           df -h
 
-      - name: Sparse-Clone ONLY Active Clang & SDK APIs (~6.5 GB on /mnt)
+      - name: Sparse-Clone ONLY Active Clang & SDK APIs (~6.5 GB)
         run: |
           mkdir -p /mnt/twrp/prebuilts/clang/host
           git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b android-14.0.0_r67 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 /mnt/twrp/prebuilts/clang/host/linux-x86
