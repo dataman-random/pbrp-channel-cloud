@@ -8,7 +8,6 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       PBRP_MANIFEST_BRANCH: android-14.0
-      CLANG_TAG: android-14.0.0_r67
       OUT_DIR: /home/runner/pbrp_out
     steps:
       - name: Free disk space
@@ -68,15 +67,45 @@ jobs:
             exit 1
           fi
 
-          # Rename twrpdtgen's omni_channel product config to pb_channel for PitchBlack
-          if [ -f "$DEV_DIR/omni_channel.mk" ]; then
-            mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/pb_channel.mk"
+          echo "=== twrpdtgen output ==="
+          ls -la "$DEV_DIR"
+
+          # Detect whichever product makefile twrpdtgen created (omni_, twrp_, etc.)
+          PROD_MK=$(grep -lE '^[[:space:]]*PRODUCT_NAME[[:space:]]*:?=' "$DEV_DIR"/*.mk 2>/dev/null | grep -vE '/(device|BoardConfig|AndroidProducts)\.mk$' | head -n 1 || true)
+          if [ -z "$PROD_MK" ]; then
+            echo "::error::Could not find product makefile in $DEV_DIR"
+            exit 1
           fi
-          sed -i 's/omni_channel/pb_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/pb_channel.mk"
-          sed -i 's|vendor/omni/config/common.mk|vendor/pb/config/common.mk|g' "$DEV_DIR/pb_channel.mk"
+          echo "Detected product makefile: $PROD_MK"
+          if [ "$PROD_MK" != "$DEV_DIR/pb_channel.mk" ]; then
+            mv "$PROD_MK" "$DEV_DIR/pb_channel.mk"
+          fi
+
+          # Normalize product name and common.mk inheritance for PitchBlack
+          sed -i -E 's/(omni|twrp|aosp|lineage)_channel/pb_channel/g' "$DEV_DIR/pb_channel.mk"
+          if [ -f /mnt/pbrp/vendor/pb/config/common.mk ]; then
+            sed -i -E 's|vendor/[^/]+/config/common\.mk|vendor/pb/config/common.mk|g' "$DEV_DIR/pb_channel.mk"
+          elif [ -f /mnt/pbrp/vendor/twrp/config/common.mk ]; then
+            sed -i -E 's|vendor/[^/]+/config/common\.mk|vendor/twrp/config/common.mk|g' "$DEV_DIR/pb_channel.mk"
+          fi
+
+          # Write a clean AndroidProducts.mk and remove obsolete vendorsetup.sh
+          cat <<'EOF' > "$DEV_DIR/AndroidProducts.mk"
+          PRODUCT_MAKEFILES := \
+              $(LOCAL_DIR)/pb_channel.mk
+
+          COMMON_LUNCH_CHOICES := \
+              pb_channel-user \
+              pb_channel-userdebug \
+              pb_channel-eng
+          EOF
           rm -f "$DEV_DIR/vendorsetup.sh"
+          ls -la "$DEV_DIR"
+          cat "$DEV_DIR/AndroidProducts.mk"
+          grep -E 'PRODUCT_NAME|common\.mk' "$DEV_DIR/pb_channel.mk" || true
 
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
+          printf '\n' >> "$BOARD_CFG"
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
 
           if grep -qE "^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"; then
@@ -87,6 +116,7 @@ jobs:
 
           # FBE v1 decryption flags + exact LineageOS 22.2 security patch dates
           cat <<'EOF' >> "$BOARD_CFG"
+
           TW_INCLUDE_CRYPTO := true
           TW_INCLUDE_CRYPTO_FBE := true
           PLATFORM_SECURITY_PATCH := 2026-12-01
@@ -94,7 +124,9 @@ jobs:
           EOF
 
           # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
+          printf '\n' >> "$DEV_DIR/device.mk"
           cat <<'EOF' >> "$DEV_DIR/device.mk"
+
           PRODUCT_PACKAGES += servicemanager hwservicemanager
           EOF
 
