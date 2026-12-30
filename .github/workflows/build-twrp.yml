@@ -129,6 +129,13 @@ jobs:
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
           grep -q "TW_THEME" "$BOARD_CFG" || echo "TW_THEME := portrait_hdpi" >> "$BOARD_CFG"
           grep -q "TW_EXCLUDE_DEFAULT_USB_INIT" "$BOARD_CFG" || echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
+          # Set 64 MiB boot partition limit (same for boot_a and boot_b)
+          if grep -qE "^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"; then
+            sed -i -E "s|^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE.*|BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864|" "$BOARD_CFG"
+          else
+            echo "BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864" >> "$BOARD_CFG"
+          fi
+          grep "BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"
 
       - name: Compile TWRP boot.img
         run: |
