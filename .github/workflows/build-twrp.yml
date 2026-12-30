@@ -260,6 +260,24 @@ jobs:
                   bp.write_text(new, errors='surrogateescape')
                   print('patched', bp)
           EOF
+          python3 - <<'EOF'
+          import pathlib, re
+          targets = [
+              pathlib.Path('bootable/recovery'),
+              pathlib.Path('external/libtar'),
+          ]
+          pat = re.compile(r'\b(android\.(?:security|system)\.[A-Za-z0-9_.-]+)-ndk_platform\b')
+          for root in targets:
+              if not root.exists():
+                  continue
+              for p in root.rglob('*'):
+                  if p.is_file() and p.name in {'Android.mk', 'Android.bp'}:
+                      old = p.read_text(errors='surrogateescape')
+                      new = pat.sub(r'\1-ndk', old)
+                      if new != old:
+                          p.write_text(new, errors='surrogateescape')
+                          print('patched ndk_platform:', p)
+          EOF
           set +e
           source build/envsetup.sh
           lunch twrp_channel-ap2a-eng || lunch twrp_channel-trunk_staging-eng || lunch twrp_channel-eng
