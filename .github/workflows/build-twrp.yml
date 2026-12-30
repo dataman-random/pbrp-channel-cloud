@@ -1,4 +1,4 @@
-name: Build TWRP for Moto G7 Play (Android 15 / LineageOS 22.2)
+name: Build PitchBlack Recovery for Moto G7 Play (channel) with FBE
 
 on:
   workflow_dispatch:
@@ -7,9 +7,9 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     env:
-      MANIFEST_BRANCH: twrp-14.1
+      PBRP_MANIFEST_BRANCH: android-14.0
       CLANG_TAG: android-14.0.0_r67
-      OUT_DIR: /home/runner/twrp_out
+      OUT_DIR: /home/runner/pbrp_out
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
@@ -29,13 +29,12 @@ jobs:
           sudo fallocate -l 6G /mnt/swapfile
           sudo chmod 600 /mnt/swapfile
           sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
-          sudo mkdir -p /mnt/twrp /mnt/tmp && sudo chown -R $USER:$USER /mnt/twrp /mnt/tmp
+          sudo mkdir -p /mnt/pbrp /mnt/tmp && sudo chown -R $USER:$USER /mnt/pbrp /mnt/tmp
           mkdir -p "$OUT_DIR"
           echo "TMPDIR=/mnt/tmp" >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
-          # Compressed swap held in RAM: extra memory without using disk
           (
             sudo apt-get install -y "linux-modules-extra-$(uname -r)" &&
             sudo modprobe zram &&
@@ -50,114 +49,47 @@ jobs:
       - name: Checkout repo (with boot.img)
         uses: actions/checkout@v4
 
-      - name: Sync slimmed TWRP manifest
+      - name: Sync PitchBlack manifest
         run: |
-          cd /mnt/twrp
+          cd /mnt/pbrp
           git config --global user.name "GitHub Actions"
           git config --global user.email "actions@github.com"
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b "$MANIFEST_BRANCH"
-          mkdir -p .repo/local_manifests
-          cat << 'EOF' > .repo/local_manifests/slim.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <manifest>
-            <remove-project name="platform/prebuilts/clang/host/linux-x86" optional="true" />
-            <remove-project name="platform/prebuilts/sdk" optional="true" />
-            <remove-project name="platform/prebuilts/vndk/v29" optional="true" />
-            <remove-project name="platform/prebuilts/vndk/v30" optional="true" />
-            <remove-project name="platform/prebuilts/vndk/v31" optional="true" />
-            <remove-project name="platform/prebuilts/vndk/v32" optional="true" />
-            <remove-project name="platform/prebuilts/vndk/v33" optional="true" />
-            <remove-project name="platform/prebuilts/vndk/v34" optional="true" />
-          </manifest>
-          EOF
+          repo init --depth=1 -u https://github.com/PitchBlackRecoveryProject/manifest_pb.git -b "$PBRP_MANIFEST_BRANCH"
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-          rm -rf /mnt/twrp/.repo
-          if [ ! -d /mnt/twrp/prebuilts/rust/linux-x86 ]; then
-            git clone --depth=1 -b "$CLANG_TAG" https://android.googlesource.com/platform/prebuilts/rust /mnt/twrp/prebuilts/rust
-          fi
-          du -sh /mnt/twrp/prebuilts/rust
-          df -h / /mnt
-
-      - name: Sparse-clone the Clang the tree expects, plus SDK APIs
-        run: |
-          CLANG_VER=$(grep -oP 'ClangDefaultVersion\s*=\s*"\Kclang-r[0-9a-z]+' /mnt/twrp/build/soong/cc/config/global.go)
-          echo "Tree expects $CLANG_VER"
-
-          CLANG_DIR=/mnt/twrp/prebuilts/clang/host/linux-x86
-          mkdir -p "$(dirname "$CLANG_DIR")"
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b "$CLANG_TAG" https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 "$CLANG_DIR"
-          cd "$CLANG_DIR"
-          if ! git ls-tree --name-only HEAD | grep -qx "$CLANG_VER"; then
-            echo "::error::$CLANG_VER is not in $CLANG_TAG. Available:"
-            git ls-tree --name-only HEAD | grep '^clang-'
-            exit 1
-          fi
-          git sparse-checkout init --cone
-          git sparse-checkout set "$CLANG_VER" soong
-          git checkout "$CLANG_TAG"
-          rm -rf .git
-
-          SDK_DIR=/mnt/twrp/prebuilts/sdk
-          git clone --filter=blob:none --no-checkout --depth=1 --single-branch -b "$CLANG_TAG" https://android.googlesource.com/platform/prebuilts/sdk "$SDK_DIR"
-          cd "$SDK_DIR"
-          git sparse-checkout init --cone
-          git sparse-checkout set api current extensions tools $(git ls-tree -d --name-only HEAD | grep -E '^[0-9]+$')
-          git checkout "$CLANG_TAG"
-          rm -rf .git
-          find . -xtype l -print -delete
-          du -sh "$CLANG_DIR" "$SDK_DIR"
-          df -h / /mnt
+          rm -rf /mnt/pbrp/.repo
 
       - name: Generate device tree from boot.img
         run: |
-          python3 -m twrpdtgen boot.img -o /mnt/twrp/device
-          DEV_DIR=/mnt/twrp/device/motorola/channel
+          python3 -m twrpdtgen boot.img -o /mnt/pbrp/device
+          DEV_DIR=/mnt/pbrp/device/motorola/channel
           if [ ! -d "$DEV_DIR" ]; then
             echo "::error::No device tree at $DEV_DIR. Generated:"
-            find /mnt/twrp/device -name BoardConfig.mk
+            find /mnt/pbrp/device -name BoardConfig.mk
             exit 1
           fi
-          if [ -f "$DEV_DIR/omni_channel.mk" ]; then
-            mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/twrp_channel.mk"
-            sed -i 's/omni_channel/twrp_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/twrp_channel.mk"
-          fi
-          sed -i 's|vendor/omni/config/common.mk|vendor/twrp/config/common.mk|g' "$DEV_DIR/twrp_channel.mk"
-          sed -i 's/PRODUCT_STATIC_BOOT_CONTROL_HAL/PRODUCT_PACKAGES/g' "$DEV_DIR/device.mk"
-          grep -q "task_profiles.json" "$DEV_DIR/device.mk" || echo "PRODUCT_PACKAGES += task_profiles.json" >> "$DEV_DIR/device.mk"
-          echo "[]" > "$DEV_DIR/twrp.dependencies"
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
-          grep -q "TW_THEME" "$BOARD_CFG" || echo "TW_THEME := portrait_hdpi" >> "$BOARD_CFG"
-          grep -q "TW_EXCLUDE_DEFAULT_USB_INIT" "$BOARD_CFG" || echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
 
-          # Set 32 MiB boot partition limit (same for boot_a and boot_b)
           if grep -qE "^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"; then
             sed -i -E "s|^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE.*|BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432|" "$BOARD_CFG"
           else
             echo "BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432" >> "$BOARD_CFG"
           fi
 
-          # Safe size reductions to fit under 32 MiB (keeps gzip, crypto, and libopenaes intact)
-          for flag in \
-            "TW_EXCLUDE_TWRPAPP := true" \
-            "TW_EXCLUDE_LPDUMP := true" \
-            "TW_EXCLUDE_PYTHON := true" \
-            "TW_EXCLUDE_NANO := true" \
-            "TW_EXCLUDE_BASH := true" \
-            "TW_EXCLUDE_TZDATA := true" \
-            "TW_EXCLUDE_SUPERSU := true" \
-            "TW_EXTRA_LANGUAGES := false" \
-            "TW_NO_EXFAT_FUSE := true"; do
-            key="${flag%% :=*}"
-            if grep -qE "^[[:space:]]*${key}[[:space:]]*[:?]?=" "$BOARD_CFG"; then
-              sed -i -E "s|^[[:space:]]*${key}[[:space:]]*[:?]?=.*|${flag}|" "$BOARD_CFG"
-            else
-              echo "$flag" >> "$BOARD_CFG"
-            fi
-          done
-          grep -E "^(BOARD_BOOTIMAGE_PARTITION_SIZE|TW_EXCLUDE_|TW_EXTRA_LANGUAGES|TW_NO_EXFAT_FUSE)" "$BOARD_CFG"
+          # FBE v1 decryption flags + exact LineageOS 22.2 security patch dates
+          cat <<'EOF' >> "$BOARD_CFG"
+          TW_INCLUDE_CRYPTO := true
+          TW_INCLUDE_CRYPTO_FBE := true
+          PLATFORM_SECURITY_PATCH := 2026-12-01
+          VENDOR_SECURITY_PATCH := 2021-02-01
+          EOF
 
-          # Step 1: FBE v1 crypto init.recovery.qcom.rc (mounts /vendor as squashfs)
+          # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
+          cat <<'EOF' >> "$DEV_DIR/device.mk"
+          PRODUCT_PACKAGES += servicemanager hwservicemanager
+          EOF
+
+          # Mount /vendor as squashfs and start Qualcomm crypto stack
           mkdir -p "$DEV_DIR/recovery/root"
           cat <<'EOF' > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
           import /init.recovery.qcom.usb.rc
@@ -207,22 +139,7 @@ jobs:
               seclabel u:r:recovery:s0
           EOF
 
-          # Step 2: BoardConfig.mk crypto flags + hwservicemanager + 5-field recovery.fstab
-          cat <<'EOF' >> "$BOARD_CFG"
-
-          # FBE v1 decryption (LineageOS 22.2)
-          TW_INCLUDE_CRYPTO := true
-          TW_INCLUDE_CRYPTO_FBE := true
-          PLATFORM_SECURITY_PATCH := 2026-12-01
-          VENDOR_SECURITY_PATCH := 2021-02-01
-          EOF
-
-          cat <<'EOF' >> "$DEV_DIR/device.mk"
-
-          # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
-          PRODUCT_PACKAGES += servicemanager hwservicemanager
-          EOF
-
+          # 5-field AOSP recovery.fstab matching /vendor/etc/fstab.qcom
           mkdir -p "$DEV_DIR/recovery/root/system/etc"
           cat <<'EOF' > "$DEV_DIR/recovery/root/system/etc/recovery.fstab"
           /dev/block/by-name/system                     /system               ext4     ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
@@ -241,25 +158,10 @@ jobs:
           EOF
           cp "$DEV_DIR/recovery/root/system/etc/recovery.fstab" "$DEV_DIR/recovery.fstab"
 
-      - name: Compile TWRP boot.img
+      - name: Compile PitchBlack recovery
         run: |
-          cd /mnt/twrp
+          cd /mnt/pbrp
           export ALLOW_MISSING_DEPENDENCIES=true
-          python3 - <<'EOF'
-          import pathlib, re
-          block = re.compile(r'^java_sdk_library \{\n.*?^\}', re.M | re.S)
-          def patch(m):
-              text = m.group(0)
-              if 'unsafe_ignore_missing_latest_api' in text:
-                  return text
-              return text.replace('{\n', '{\n    unsafe_ignore_missing_latest_api: true,\n', 1)
-          for bp in pathlib.Path('.').rglob('Android.bp'):
-              old = bp.read_text(errors='surrogateescape')
-              new = block.sub(patch, old)
-              if new != old:
-                  bp.write_text(new, errors='surrogateescape')
-                  print('patched', bp)
-          EOF
           python3 - <<'EOF'
           import pathlib, re
           targets = [
@@ -278,46 +180,13 @@ jobs:
                           p.write_text(new, errors='surrogateescape')
                           print('patched ndk_platform:', p)
           EOF
-          set +e
           source build/envsetup.sh
-          lunch twrp_channel-ap2a-eng || lunch twrp_channel-trunk_staging-eng || lunch twrp_channel-eng
-          LUNCH_STATUS=$?
-          set -e
-          [ "$LUNCH_STATUS" -eq 0 ] || { echo "::error::lunch failed"; exit 1; }
-          # Log memory and disk every minute so a killed run shows why
-          (while true; do date; free -h; df -h /; sleep 60; done) &
-          MONITOR=$!
-          trap 'kill $MONITOR' EXIT
-          # Ensure task_profiles.json exists in $OUT_DIR before twrp_ramdisk-timestamp runs
-          if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
-            mka -j4 task_profiles.json || true
-          fi
-          if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
-            TASK_PROFILES_SRC=$(find /mnt/twrp/system/core/libprocessgroup -name "task_profiles.json" -print -quit 2>/dev/null || true)
-            if [ -z "$TASK_PROFILES_SRC" ]; then
-              echo "::error::Could not find task_profiles.json in /mnt/twrp/system/core/libprocessgroup"
-              exit 1
-            fi
-            mkdir -p "$OUT_DIR/target/product/channel/system/etc"
-            cp "$TASK_PROFILES_SRC" "$OUT_DIR/target/product/channel/system/etc/task_profiles.json"
-          fi
-          mka -j4 bootimage
+          lunch pb_channel-eng
+          mka -j4 recoveryimage
 
-      - name: Inspect boot image contents on failure
-        if: failure()
-        run: |
-          PROD="$OUT_DIR/target/product/channel"
-          ls -lh "$PROD/kernel" "$PROD/ramdisk-recovery.img" "$PROD/boot.img" 2>/dev/null || true
-          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
-          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 30 || true
-
-      - name: Show disk usage
-        if: always()
-        run: df -h / /mnt
-
-      - name: Upload TWRP boot.img
+      - name: Upload PitchBlack artifact
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-channel-android15-boot
-          path: /home/runner/twrp_out/target/product/channel/boot.img
+          name: pbrp-channel-recovery
+          path: /home/runner/pbrp_out/target/product/channel/recovery.img
           if-no-files-found: error
