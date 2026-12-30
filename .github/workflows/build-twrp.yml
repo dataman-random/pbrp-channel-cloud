@@ -123,6 +123,7 @@ jobs:
           fi
           sed -i 's|vendor/omni/config/common.mk|vendor/twrp/config/common.mk|g' "$DEV_DIR/twrp_channel.mk"
           sed -i 's/PRODUCT_STATIC_BOOT_CONTROL_HAL/PRODUCT_PACKAGES/g' "$DEV_DIR/device.mk"
+          grep -q "task_profiles.json" "$DEV_DIR/device.mk" || echo "PRODUCT_PACKAGES += task_profiles.json" >> "$DEV_DIR/device.mk"
           echo "[]" > "$DEV_DIR/twrp.dependencies"
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
@@ -158,6 +159,19 @@ jobs:
           (while true; do date; free -h; df -h /; sleep 60; done) &
           MONITOR=$!
           trap 'kill $MONITOR' EXIT
+          # Ensure task_profiles.json exists in $OUT_DIR before twrp_ramdisk-timestamp runs
+          if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
+            mka -j4 task_profiles.json || true
+          fi
+          if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
+            TASK_PROFILES_SRC=$(find /mnt/twrp/system/core/libprocessgroup -name "task_profiles.json" -print -quit 2>/dev/null || true)
+            if [ -z "$TASK_PROFILES_SRC" ]; then
+              echo "::error::Could not find task_profiles.json in /mnt/twrp/system/core/libprocessgroup"
+              exit 1
+            fi
+            mkdir -p "$OUT_DIR/target/product/channel/system/etc"
+            cp "$TASK_PROFILES_SRC" "$OUT_DIR/target/product/channel/system/etc/task_profiles.json"
+          fi
           mka -j4 bootimage
 
       - name: Show disk usage
