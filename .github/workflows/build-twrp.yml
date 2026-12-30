@@ -157,6 +157,90 @@ jobs:
           done
           grep -E "^(BOARD_BOOTIMAGE_PARTITION_SIZE|TW_EXCLUDE_|TW_EXTRA_LANGUAGES|TW_NO_EXFAT_FUSE)" "$BOARD_CFG"
 
+          # Step 1: FBE v1 crypto init.recovery.qcom.rc (mounts /vendor as squashfs)
+          mkdir -p "$DEV_DIR/recovery/root"
+          cat <<'EOF' > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
+          import /init.recovery.qcom.usb.rc
+
+          on fs
+              wait /dev/block/platform/soc/7824900.sdhci
+              symlink /dev/block/platform/soc/7824900.sdhci /dev/block/bootdevice
+
+              mount squashfs /dev/block/bootdevice/by-name/vendor${ro.boot.slot_suffix} /vendor ro
+              mount ext4 /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /vendor/firmware_mnt ro nosuid nodev context=u:object_r:firmware_file:s0
+              mount ext4 /dev/block/bootdevice/by-name/dsp${ro.boot.slot_suffix} /vendor/dsp ro nosuid nodev barrier=1,defcontext=u:object_r:adsprpcd_file:s0
+
+              mkdir /mnt/vendor/persist 0771 system system
+              mount ext4 /dev/block/bootdevice/by-name/persist /mnt/vendor/persist noatime nosuid nodev barrier=1
+              mkdir /mnt/vendor/persist/data 0700 system system
+              mkdir /mnt/vendor/persist/data/sfs 0700 system system
+              mkdir /mnt/vendor/persist/data/tz 0700 system system
+
+          on post-fs
+              setrlimit 8 67108864 67108864
+              wait /dev/qseecom
+              chown system drmrpc /dev/qseecom
+              chmod 0660 /dev/qseecom
+              start hwservicemanager
+              start vendor.qseecomd
+
+          on property:vendor.sys.listeners.registered=true
+              start keymaster-4-0
+              start gatekeeper-1-0
+
+          service vendor.qseecomd /vendor/bin/qseecomd
+              user root
+              group root
+              disabled
+              seclabel u:r:recovery:s0
+
+          service keymaster-4-0 /vendor/bin/hw/android.hardware.keymaster@4.0-service-qti
+              user root
+              group root drmrpc
+              disabled
+              seclabel u:r:recovery:s0
+
+          service gatekeeper-1-0 /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+              user root
+              group root
+              disabled
+              seclabel u:r:recovery:s0
+          EOF
+
+          # Step 2: BoardConfig.mk crypto flags + hwservicemanager + 5-field recovery.fstab
+          cat <<'EOF' >> "$BOARD_CFG"
+
+          # FBE v1 decryption (LineageOS 22.2)
+          TW_INCLUDE_CRYPTO := true
+          TW_INCLUDE_CRYPTO_FBE := true
+          PLATFORM_SECURITY_PATCH := 2026-12-01
+          VENDOR_SECURITY_PATCH := 2021-02-01
+          EOF
+
+          cat <<'EOF' >> "$DEV_DIR/device.mk"
+
+          # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
+          PRODUCT_PACKAGES += servicemanager hwservicemanager
+          EOF
+
+          mkdir -p "$DEV_DIR/recovery/root/system/etc"
+          cat <<'EOF' > "$DEV_DIR/recovery/root/system/etc/recovery.fstab"
+          /dev/block/by-name/system                     /system               ext4     ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
+          /dev/block/by-name/vendor                     /vendor               squashfs ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
+          /dev/block/by-name/vendor                     /vendor               ext4     ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
+          /dev/block/bootdevice/by-name/userdata        /data                 f2fs     rw,discard,nosuid,nodev,noatime,nodiratime,nobarrier,inline_xattr,inline_data,reserve_root=32768,resgid=1065  wait,check,formattable,latemount,fileencryption=ice,quota,reservedsize=128M
+          /devices/platform/soc/7864900.sdhci/mmc_host* auto                  auto     nosuid,nodev                                                                                                wait,voldmanaged=sdcard1:auto,encryptable=userdata
+          /dev/block/zram0                              none                  swap     defaults                                                                                                    zramsize=2147483648,max_comp_streams=8
+          /devices/*/xhci-hcd.*.auto/usb*               auto                  auto     defaults                                                                                                    voldmanaged=usb:auto
+          /dev/block/bootdevice/by-name/misc            /misc                 emmc     defaults                                                                                                    defaults
+          /dev/block/bootdevice/by-name/modem           /vendor/firmware_mnt  ext4     ro,nosuid,nodev,context=u:object_r:firmware_file:s0                                                         wait,slotselect
+          /dev/block/bootdevice/by-name/dsp             /vendor/dsp           ext4     ro,nosuid,nodev,barrier=1,defcontext=u:object_r:adsprpcd_file:s0                                            wait,slotselect
+          /dev/block/bootdevice/by-name/fsg             /vendor/fsg           ext4     ro,nosuid,nodev,context=u:object_r:fsg_firmware_file:s0                                                     wait,slotselect
+          /dev/block/bootdevice/by-name/persist         /mnt/vendor/persist   ext4     noatime,nosuid,nodev,barrier=1                                                                              wait
+          /dev/block/bootdevice/by-name/persist2        /mnt/product/persist  ext4     noatime,nosuid,nodev,barrier=1                                                                              wait,formattable,nofail
+          EOF
+          cp "$DEV_DIR/recovery/root/system/etc/recovery.fstab" "$DEV_DIR/recovery.fstab"
+
       - name: Compile TWRP boot.img
         run: |
           cd /mnt/twrp
