@@ -129,13 +129,34 @@ jobs:
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
           grep -q "TW_THEME" "$BOARD_CFG" || echo "TW_THEME := portrait_hdpi" >> "$BOARD_CFG"
           grep -q "TW_EXCLUDE_DEFAULT_USB_INIT" "$BOARD_CFG" || echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
-          # Set 64 MiB boot partition limit (same for boot_a and boot_b)
+
+          # Set 32 MiB boot partition limit (same for boot_a and boot_b)
           if grep -qE "^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"; then
-            sed -i -E "s|^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE.*|BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864|" "$BOARD_CFG"
+            sed -i -E "s|^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE.*|BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432|" "$BOARD_CFG"
           else
-            echo "BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864" >> "$BOARD_CFG"
+            echo "BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432" >> "$BOARD_CFG"
           fi
-          grep "BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"
+
+          # Safe size reductions to fit under 32 MiB (keeps gzip and crypto intact)
+          for flag in \
+            "TW_EXCLUDE_TWRPAPP := true" \
+            "TW_EXCLUDE_LPDUMP := true" \
+            "TW_EXCLUDE_PYTHON := true" \
+            "TW_EXCLUDE_NANO := true" \
+            "TW_EXCLUDE_BASH := true" \
+            "TW_EXCLUDE_TZDATA := true" \
+            "TW_EXCLUDE_ENCRYPTED_BACKUPS := true" \
+            "TW_EXCLUDE_SUPERSU := true" \
+            "TW_EXTRA_LANGUAGES := false" \
+            "TW_NO_EXFAT_FUSE := true"; do
+            key="${flag%% :=*}"
+            if grep -qE "^[[:space:]]*${key}[[:space:]]*[:?]?=" "$BOARD_CFG"; then
+              sed -i -E "s|^[[:space:]]*${key}[[:space:]]*[:?]?=.*|${flag}|" "$BOARD_CFG"
+            else
+              echo "$flag" >> "$BOARD_CFG"
+            fi
+          done
+          grep -E "^(BOARD_BOOTIMAGE_PARTITION_SIZE|TW_EXCLUDE_|TW_EXTRA_LANGUAGES|TW_NO_EXFAT_FUSE)" "$BOARD_CFG"
 
       - name: Compile TWRP boot.img
         run: |
@@ -180,6 +201,14 @@ jobs:
             cp "$TASK_PROFILES_SRC" "$OUT_DIR/target/product/channel/system/etc/task_profiles.json"
           fi
           mka -j4 bootimage
+
+      - name: Inspect boot image contents on failure
+        if: failure()
+        run: |
+          PROD="$OUT_DIR/target/product/channel"
+          ls -lh "$PROD/kernel" "$PROD/ramdisk-recovery.img" "$PROD/boot.img" 2>/dev/null || true
+          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
+          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 30 || true
 
       - name: Show disk usage
         if: always()
