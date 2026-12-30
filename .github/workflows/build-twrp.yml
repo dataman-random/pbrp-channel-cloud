@@ -67,6 +67,15 @@ jobs:
             find /mnt/pbrp/device -name BoardConfig.mk
             exit 1
           fi
+
+          # Rename twrpdtgen's omni_channel product config to pb_channel for PitchBlack
+          if [ -f "$DEV_DIR/omni_channel.mk" ]; then
+            mv "$DEV_DIR/omni_channel.mk" "$DEV_DIR/pb_channel.mk"
+          fi
+          sed -i 's/omni_channel/pb_channel/g' "$DEV_DIR/AndroidProducts.mk" "$DEV_DIR/pb_channel.mk"
+          sed -i 's|vendor/omni/config/common.mk|vendor/pb/config/common.mk|g' "$DEV_DIR/pb_channel.mk"
+          rm -f "$DEV_DIR/vendorsetup.sh"
+
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
           grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
 
