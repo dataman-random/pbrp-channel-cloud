@@ -137,7 +137,7 @@ jobs:
             echo "BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432" >> "$BOARD_CFG"
           fi
 
-          # Safe size reductions to fit under 32 MiB (keeps gzip and crypto intact)
+          # Safe size reductions to fit under 32 MiB (keeps gzip, crypto, and libopenaes intact)
           for flag in \
             "TW_EXCLUDE_TWRPAPP := true" \
             "TW_EXCLUDE_LPDUMP := true" \
@@ -145,7 +145,6 @@ jobs:
             "TW_EXCLUDE_NANO := true" \
             "TW_EXCLUDE_BASH := true" \
             "TW_EXCLUDE_TZDATA := true" \
-            "TW_EXCLUDE_ENCRYPTED_BACKUPS := true" \
             "TW_EXCLUDE_SUPERSU := true" \
             "TW_EXTRA_LANGUAGES := false" \
             "TW_NO_EXFAT_FUSE := true"; do
