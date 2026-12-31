@@ -32,7 +32,7 @@ jobs:
           mkdir -p "$OUT_DIR"
           echo "TMPDIR=/mnt/tmp" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 python3-pip cpio repo
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool lz4 libncurses5 libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc xz-utils zip zlib1g-dev python-is-python3 python3-pip cpio repo
           pip3 install twrpdtgen
           (
             sudo apt-get install -y "linux-modules-extra-$(uname -r)" &&
@@ -72,7 +72,7 @@ jobs:
           ls -la "$DEV_DIR"
 
           # Detect whichever product makefile twrpdtgen created (omni_, twrp_, etc.)
-          PROD_MK=$(grep -lE '^[[:space:]]*PRODUCT_NAME[[:space:]]*:?=' "$DEV_DIR"/*.mk 2>/dev/null | grep -vE '/(device|BoardConfig|AndroidProducts)\.mk$' | head -n 1 || true)
+          PROD_MK=$(grep -lE '^[[:space:]]*PRODUCT_NAME[[:space:]]*:?=' "$DEV_DIR"/*.mk 2>/dev/null \vert{} grep -vE '/(device\vert{}BoardConfig\vert{}AndroidProducts)\.mk$' | head -n 1 || true)
           if [ -z "$PROD_MK" ]; then
             echo "::error::Could not find product makefile in $DEV_DIR"
             exit 1
@@ -128,7 +128,7 @@ jobs:
             "VENDOR_SECURITY_PATCH := 2021-02-01"; do
             key="${flag%% :=*}"
             if grep -qE "^[[:space:]]*${key}[[:space:]]*[:+?]?=" "$BOARD_CFG"; then
-              sed -i -E "s|^[[:space:]]*${key}[[:space:]]*[:+?]?=.*|${flag}|" "$BOARD_CFG"
+              sed -i -E "s|^[[:space:]]*${key}[[:space:]]*[:+?]?=.*|${flag}\vert{}" "$BOARD_CFG"
             else
               echo "$flag" >> "$BOARD_CFG"
             fi
@@ -242,7 +242,7 @@ jobs:
           fi
 
           # Ensure task_profiles.json is requested if absent
-          grep -q "task_profiles.json" "$DEV_DIR/device.mk" || printf '\nPRODUCT_PACKAGES += task_profiles.json\n' >> "$DEV_DIR/device.mk"
+          grep -q "task_profiles.json" "$DEV_DIR/device.mk" \vert{}\vert{} printf '\nPRODUCT_PACKAGES += task_profiles.json\n' >> "$DEV_DIR/device.mk"
 
           # Patch stale -ndk_platform AIDL suffix to -ndk where present
           python3 - <<'EOF'
@@ -305,24 +305,57 @@ jobs:
             fi
           fi
 
-          mka -j4 bootimage
-          ls -lh "$OUT_DIR/target/product/channel/boot.img"
-
-      - name: Inspect boot image contents on failure
-        if: failure()
-        run: |
           PROD="$OUT_DIR/target/product/channel"
-          ls -lh "$PROD/kernel" "$PROD/ramdisk-recovery.img" "$PROD/boot.img" 2>/dev/null || true
+          rm -f "$PROD/ramdisk-recovery.img" "$PROD/boot.img"
+
+          if mka -j4 bootimage; then
+            echo "mka bootimage succeeded natively"
+          else
+            echo "mka bootimage failed; checking if ramdisk-recovery.img is ready for XZ repack"
+          fi
+
+          if [ ! -f "$PROD/ramdisk-recovery.img" ] \vert{}\vert{} [ ! -f "$PROD/kernel" ]; then
+            echo "::error::ramdisk-recovery.img or kernel missing - compile failed before mkbootimg"
+            exit 1
+          fi
+
+          echo "=== recovery/root breakdown ==="
           du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
-          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 30 || true
+          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 25 || true
 
-      - name: Show disk usage
-        if: always()
-        run: df -h / /mnt
+          # Recompress ramdisk-recovery.img to single-stream CRC32 XZ (matches channel kernel)
+          RAMDISK_IN="$PROD/ramdisk-recovery.img"
+          RAMDISK_XZ="$PROD/ramdisk-recovery-xz.img"
+          OLD_RAMDISK=$(stat -c \%s "$RAMDISK_IN")
+          MAGIC=$(python3 -c "import sys; print(open(sys.argv[1],'rb').read(6).hex())" "$RAMDISK_IN")
+          echo "ramdisk-recovery.img magic=$MAGIC size=$OLD_RAMDISK B"
 
-      - name: Upload PitchBlack artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pbrp-channel-boot
-          path: /home/runner/pbrp_out/target/product/channel/boot.img
-          if-no-files-found: error
+          case "$MAGIC" in
+            1f8b*)
+              gzip -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
+              ;;
+            fd377a585a00)
+              xz -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
+              ;;
+            02214c18*|04224d18*)
+              lz4 -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
+              ;;
+            5d0000*)
+              lzma -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
+              ;;
+            303730373031|303730373032)
+              xz --check=crc32 --lzma2=preset=9,dict=16MiB < "$RAMDISK_IN" > "$RAMDISK_XZ"
+              ;;
+            *)
+              echo "::error::Unknown ramdisk compression magic: $MAGIC"
+              exit 1
+              ;;
+          esac
+
+          NEW_RAMDISK=$(stat -c \%s "$RAMDISK_XZ")
+          KERNEL_SZ=$(stat -c \%s "$PROD/kernel")
+          echo "KERNEL=$KERNEL_SZ B \vert{} RAMDISK_OLD=$OLD_RAMDISK B | RAMDISK_XZ=$NEW_RAMDISK B \vert{} SAVED=$((OLD_RAMDISK - NEW_RAMDISK)) B"
+
+          "$OUT_DIR/host/linux-x86/bin/mkbootimg" \
+            --kernel "$PROD/kernel" \
+            
