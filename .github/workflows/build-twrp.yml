@@ -71,24 +71,61 @@ jobs:
           echo "=== twrpdtgen output ==="
           ls -la "$DEV_DIR"
 
-          # Detect whichever product makefile twrpdtgen created (omni_, twrp_, etc.)
-          PROD_MK=$(grep -lE '^[[:space:]]*PRODUCT_NAME[[:space:]]*:?=' "$DEV_DIR"/*.mk 2>/dev/null \vert{} grep -vE '/(device\vert{}BoardConfig\vert{}AndroidProducts)\.mk$' | head -n 1 || true)
-          if [ -z "$PROD_MK" ]; then
-            echo "::error::Could not find product makefile in $DEV_DIR"
-            exit 1
-          fi
-          echo "Detected product makefile: $PROD_MK"
-          if [ "$PROD_MK" != "$DEV_DIR/pb_channel.mk" ]; then
-            mv "$PROD_MK" "$DEV_DIR/pb_channel.mk"
-          fi
+          # Detect product makefile safely (never touch Android.mk, device.mk, BoardConfig.mk, AndroidProducts.mk)
+          python3 - "$DEV_DIR" <<'EOF'
+          import pathlib, re, shutil, sys
 
-          # Normalize product name and common.mk inheritance for PitchBlack
-          sed -i -E 's/(omni|twrp|aosp|lineage)_channel/pb_channel/g' "$DEV_DIR/pb_channel.mk"
-          if [ -f /mnt/pbrp/vendor/pb/config/common.mk ]; then
-            sed -i -E 's|vendor/[^/]+/config/common\.mk|vendor/pb/config/common.mk|g' "$DEV_DIR/pb_channel.mk"
-          elif [ -f /mnt/pbrp/vendor/twrp/config/common.mk ]; then
-            sed -i -E 's|vendor/[^/]+/config/common\.mk|vendor/twrp/config/common.mk|g' "$DEV_DIR/pb_channel.mk"
-          fi
+          dev_dir = pathlib.Path(sys.argv[1])
+          skip = {'android.mk', 'androidproducts.mk', 'boardconfig.mk', 'device.mk'}
+          prod_pat = re.compile(r'^[ \t]*PRODUCT_NAME[ \t]*[:+?]?=', re.M)
+
+          candidates = []
+          for p in sorted(dev_dir.glob('*.mk')):
+              if p.name.lower() in skip:
+                  continue
+              txt = p.read_text(errors='replace')
+              if prod_pat.search(txt):
+                  candidates.append(p)
+
+          if not candidates:
+              print(f'::error::No product makefile with PRODUCT_NAME found in {dev_dir}', file=sys.stderr)
+              for p in sorted(dev_dir.glob('*.mk')):
+                  print(f'--- {p.name} ---', file=sys.stderr)
+                  print(p.read_text(errors='replace')[:400], file=sys.stderr)
+              sys.exit(1)
+
+          prod_mk = candidates[0]
+          print(f'Detected product makefile: {prod_mk}')
+          target_mk = dev_dir / 'pb_channel.mk'
+          if prod_mk != target_mk:
+              shutil.move(str(prod_mk), str(target_mk))
+
+          txt = target_mk.read_text(errors='replace')
+          txt = re.sub(r'(omni|twrp|aosp|lineage)_channel', 'pb_channel', txt)
+          common_target = None
+          if pathlib.Path('/mnt/pbrp/vendor/pb/config/common.mk').is_file():
+              common_target = 'vendor/pb/config/common.mk'
+          elif pathlib.Path('/mnt/pbrp/vendor/twrp/config/common.mk').is_file():
+              common_target = 'vendor/twrp/config/common.mk'
+          if common_target:
+              txt = re.sub(r'vendor/[^/\s]+/config/common\.mk', common_target, txt)
+          target_mk.write_text(txt)
+
+          if not (dev_dir / 'Android.mk').is_file():
+              print('::error::Android.mk is missing!', file=sys.stderr)
+              sys.exit(1)
+
+          print('=== Android.mk ===')
+          print((dev_dir / 'Android.mk').read_text(errors='replace').strip())
+          print('=== pb_channel.mk (PRODUCT_NAME / common.mk) ===')
+          matched = [ln for ln in txt.splitlines() if re.search(r'PRODUCT_NAME|common\.mk', ln)]
+          for ln in matched:
+              print(' ', ln)
+          if not any(re.match(r'^[ \t]*PRODUCT_NAME[ \t]*[:+?]?=[ \t]*pb_channel\b', ln) for ln in matched):
+              print('::error::pb_channel.mk does not define PRODUCT_NAME := pb_channel', file=sys.stderr)
+              print(txt, file=sys.stderr)
+              sys.exit(1)
+          EOF
 
           # Write a clean AndroidProducts.mk and remove obsolete vendorsetup.sh
           cat <<'EOF' > "$DEV_DIR/AndroidProducts.mk"
@@ -103,46 +140,60 @@ jobs:
           rm -f "$DEV_DIR/vendorsetup.sh"
           ls -la "$DEV_DIR"
           cat "$DEV_DIR/AndroidProducts.mk"
-          grep -E 'PRODUCT_NAME|common\.mk' "$DEV_DIR/pb_channel.mk" || true
 
-          BOARD_CFG="$DEV_DIR/BoardConfig.mk"
-          printf '\n' >> "$BOARD_CFG"
+          # Update BoardConfig.mk safely via Python (avoids sed delimiter/escaping issues)
+          python3 - "$DEV_DIR" <<'EOF'
+          import pathlib, re, sys
 
-          # Force recovery-as-boot, 32 MiB boot limit, theme, FBE v1 flags, and safe size trims
-          for flag in \
-            "BOARD_USES_RECOVERY_AS_BOOT := true" \
-            "BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432" \
-            "TW_THEME := portrait_hdpi" \
-            "TW_EXCLUDE_TWRPAPP := true" \
-            "TW_EXCLUDE_LPDUMP := true" \
-            "TW_EXCLUDE_PYTHON := true" \
-            "TW_EXCLUDE_NANO := true" \
-            "TW_EXCLUDE_BASH := true" \
-            "TW_EXCLUDE_TZDATA := true" \
-            "TW_EXCLUDE_SUPERSU := true" \
-            "TW_EXTRA_LANGUAGES := false" \
-            "TW_NO_EXFAT_FUSE := true" \
-            "TW_INCLUDE_CRYPTO := true" \
-            "TW_INCLUDE_CRYPTO_FBE := true" \
-            "PLATFORM_SECURITY_PATCH := 2026-12-01" \
-            "VENDOR_SECURITY_PATCH := 2021-02-01"; do
-            key="${flag%% :=*}"
-            if grep -qE "^[[:space:]]*${key}[[:space:]]*[:+?]?=" "$BOARD_CFG"; then
-              sed -i -E "s|^[[:space:]]*${key}[[:space:]]*[:+?]?=.*|${flag}\vert{}" "$BOARD_CFG"
-            else
-              echo "$flag" >> "$BOARD_CFG"
-            fi
-          done
+          dev_dir = pathlib.Path(sys.argv[1])
+          board_cfg = dev_dir / 'BoardConfig.mk'
+          lines = board_cfg.read_text(errors='replace').splitlines()
 
-          # Only exclude default USB init if the device tree provides its own USB rc
+          flags = {
+              'BOARD_USES_RECOVERY_AS_BOOT': 'true',
+              'BOARD_BOOTIMAGE_PARTITION_SIZE': '33554432',
+              'TW_THEME': 'portrait_hdpi',
+              'TW_EXCLUDE_TWRPAPP': 'true',
+              'TW_EXCLUDE_LPDUMP': 'true',
+              'TW_EXCLUDE_PYTHON': 'true',
+              'TW_EXCLUDE_NANO': 'true',
+              'TW_EXCLUDE_BASH': 'true',
+              'TW_EXCLUDE_TZDATA': 'true',
+              'TW_EXCLUDE_SUPERSU': 'true',
+              'TW_EXTRA_LANGUAGES': 'false',
+              'TW_NO_EXFAT_FUSE': 'true',
+              'TW_INCLUDE_CRYPTO': 'true',
+              'TW_INCLUDE_CRYPTO_FBE': 'true',
+              'PLATFORM_SECURITY_PATCH': '2026-12-01',
+              'VENDOR_SECURITY_PATCH': '2021-02-01',
+          }
+
+          usb_rc = dev_dir / 'recovery' / 'root' / 'init.recovery.qcom.usb.rc'
+          if usb_rc.is_file():
+              flags['TW_EXCLUDE_DEFAULT_USB_INIT'] = 'true'
+
+          assign_pat = re.compile(r'^[ \t]*([A-Za-z0-9_]+)[ \t]*[:+?]?=')
+          out = []
+          for ln in lines:
+              m = assign_pat.match(ln)
+              if m and m.group(1) in flags:
+                  continue
+              out.append(ln)
+
+          out.append('')
+          for k, v in flags.items():
+              out.append(f'{k} := {v}')
+
+          board_cfg.write_text('\n'.join(out) + '\n')
+          print('=== Updated BoardConfig.mk flags ===')
+          for k, v in flags.items():
+              print(f'  {k} := {v}')
+          EOF
+
+          # Only import init.recovery.qcom.usb.rc if the device tree provides it
           mkdir -p "$DEV_DIR/recovery/root"
           if [ -f "$DEV_DIR/recovery/root/init.recovery.qcom.usb.rc" ]; then
             echo "import /init.recovery.qcom.usb.rc" > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
-            if grep -qE "^[[:space:]]*TW_EXCLUDE_DEFAULT_USB_INIT[[:space:]]*[:+?]?=" "$BOARD_CFG"; then
-              sed -i -E "s|^[[:space:]]*TW_EXCLUDE_DEFAULT_USB_INIT[[:space:]]*[:+?]?=.*|TW_EXCLUDE_DEFAULT_USB_INIT := true|" "$BOARD_CFG"
-            else
-              echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
-            fi
           else
             : > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
           fi
@@ -196,8 +247,6 @@ jobs:
               seclabel u:r:recovery:s0
           EOF
 
-          grep -E "^(BOARD_USES_RECOVERY_AS_BOOT|BOARD_BOOTIMAGE_PARTITION_SIZE|TW_|PLATFORM_SECURITY_PATCH|VENDOR_SECURITY_PATCH)" "$BOARD_CFG" || true
-
           # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
           printf '\nPRODUCT_PACKAGES += servicemanager hwservicemanager\n' >> "$DEV_DIR/device.mk"
 
@@ -229,8 +278,19 @@ jobs:
           sed -n '18,32p' "$DEV_DIR/device.mk"
 
           # Replace obsolete PRODUCT_STATIC_BOOT_CONTROL_HAL across all device .mk files
-          sed -i -E 's/\bPRODUCT_STATIC_BOOT_CONTROL_HAL[[:space:]]*[:+?]?=/PRODUCT_PACKAGES +=/g' "$DEV_DIR"/*.mk
-          sed -i 's/\bPRODUCT_STATIC_BOOT_CONTROL_HAL\b/PRODUCT_PACKAGES/g' "$DEV_DIR"/*.mk
+          python3 - "$DEV_DIR" <<'EOF'
+          import pathlib, re, sys
+
+          dev_dir = pathlib.Path(sys.argv[1])
+          pat_assign = re.compile(r'\bPRODUCT_STATIC_BOOT_CONTROL_HAL[ \t]*[:+?]?=')
+          pat_bare = re.compile(r'\bPRODUCT_STATIC_BOOT_CONTROL_HAL\b')
+          for p in sorted(dev_dir.glob('*.mk')):
+              old = p.read_text(errors='replace')
+              new = pat_bare.sub('PRODUCT_PACKAGES', pat_assign.sub('PRODUCT_PACKAGES +=', old))
+              if new != old:
+                  p.write_text(new)
+                  print(f'Patched PRODUCT_STATIC_BOOT_CONTROL_HAL in {p.name}')
+          EOF
 
           echo "=== device.mk after patch (lines 18-32) ==="
           sed -n '18,32p' "$DEV_DIR/device.mk"
@@ -242,7 +302,7 @@ jobs:
           fi
 
           # Ensure task_profiles.json is requested if absent
-          grep -q "task_profiles.json" "$DEV_DIR/device.mk" \vert{}\vert{} printf '\nPRODUCT_PACKAGES += task_profiles.json\n' >> "$DEV_DIR/device.mk"
+          grep -q "task_profiles.json" "$DEV_DIR/device.mk" || printf '\nPRODUCT_PACKAGES += task_profiles.json\n' >> "$DEV_DIR/device.mk"
 
           # Patch stale -ndk_platform AIDL suffix to -ndk where present
           python3 - <<'EOF'
@@ -314,7 +374,7 @@ jobs:
             echo "mka bootimage failed; checking if ramdisk-recovery.img is ready for XZ repack"
           fi
 
-          if [ ! -f "$PROD/ramdisk-recovery.img" ] \vert{}\vert{} [ ! -f "$PROD/kernel" ]; then
+          if [ ! -f "$PROD/ramdisk-recovery.img" ] || [ ! -f "$PROD/kernel" ]; then
             echo "::error::ramdisk-recovery.img or kernel missing - compile failed before mkbootimg"
             exit 1
           fi
@@ -323,39 +383,174 @@ jobs:
           du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
           du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 25 || true
 
-          # Recompress ramdisk-recovery.img to single-stream CRC32 XZ (matches channel kernel)
+          # Decompress ramdisk-recovery.img to raw cpio for single-stream CRC32 XZ recompression
           RAMDISK_IN="$PROD/ramdisk-recovery.img"
+          RAMDISK_RAW="$PROD/ramdisk-recovery-raw.cpio"
+          RAMDISK_EN="$PROD/ramdisk-recovery-en.cpio"
           RAMDISK_XZ="$PROD/ramdisk-recovery-xz.img"
-          OLD_RAMDISK=$(stat -c \%s "$RAMDISK_IN")
+          OLD_RAMDISK=$(stat -c %s "$RAMDISK_IN")
           MAGIC=$(python3 -c "import sys; print(open(sys.argv[1],'rb').read(6).hex())" "$RAMDISK_IN")
           echo "ramdisk-recovery.img magic=$MAGIC size=$OLD_RAMDISK B"
 
           case "$MAGIC" in
-            1f8b*)
-              gzip -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
-              ;;
-            fd377a585a00)
-              xz -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
-              ;;
-            02214c18*|04224d18*)
-              lz4 -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
-              ;;
-            5d0000*)
-              lzma -dc "$RAMDISK_IN" \vert{} xz --check=crc32 --lzma2=preset=9,dict=16MiB > "$RAMDISK_XZ"
-              ;;
-            303730373031|303730373032)
-              xz --check=crc32 --lzma2=preset=9,dict=16MiB < "$RAMDISK_IN" > "$RAMDISK_XZ"
-              ;;
+            1f8b*) gzip -dc "$RAMDISK_IN" > "$RAMDISK_RAW" ;;
+            fd377a585a00) xz -dc "$RAMDISK_IN" > "$RAMDISK_RAW" ;;
+            02214c18*|04224d18*) lz4 -dc "$RAMDISK_IN" > "$RAMDISK_RAW" ;;
+            5d0000*) lzma -dc "$RAMDISK_IN" > "$RAMDISK_RAW" ;;
+            303730373031|303730373032) cp "$RAMDISK_IN" "$RAMDISK_RAW" ;;
             *)
               echo "::error::Unknown ramdisk compression magic: $MAGIC"
               exit 1
               ;;
           esac
 
-          NEW_RAMDISK=$(stat -c \%s "$RAMDISK_XZ")
-          KERNEL_SZ=$(stat -c \%s "$PROD/kernel")
-          echo "KERNEL=$KERNEL_SZ B \vert{} RAMDISK_OLD=$OLD_RAMDISK B | RAMDISK_XZ=$NEW_RAMDISK B \vert{} SAVED=$((OLD_RAMDISK - NEW_RAMDISK)) B"
+          build_boot() {
+            "$OUT_DIR/host/linux-x86/bin/mkbootimg" \
+              --kernel "$PROD/kernel" \
+              --ramdisk "$RAMDISK_XZ" \
+              --cmdline "androidboot.hardware=qcom ehci-hcd.park=3 lpm_levels.sleep_disabled=1 androidboot.bootdevice=7824900.sdhci androidboot.usbconfigfs=true loop.max_part=7 androidboot.boot_devices=soc/7824900.sdhci androidboot.veritymode=eio twrpfastboot=1" \
+              --base 0x80000000 \
+              --pagesize 2048 \
+              --os_version 14 \
+              --os_patch_level 2026-12-01 \
+              --header_version 1 \
+              --ramdisk_offset 0x01000000 \
+              --tags_offset 0x00000100 \
+              --output "$PROD/boot.img"
+          }
 
-          "$OUT_DIR/host/linux-x86/bin/mkbootimg" \
-            --kernel "$PROD/kernel" \
-            
+          xz --check=crc32 --lzma2=preset=9,dict=16MiB < "$RAMDISK_RAW" > "$RAMDISK_XZ"
+          NEW_RAMDISK=$(stat -c %s "$RAMDISK_XZ")
+          KERNEL_SZ=$(stat -c %s "$PROD/kernel")
+          echo "PASS 1: KERNEL=$KERNEL_SZ B | RAMDISK_OLD=$OLD_RAMDISK B | RAMDISK_XZ=$NEW_RAMDISK B | SAVED=$((OLD_RAMDISK - NEW_RAMDISK)) B"
+          build_boot
+
+          BOOT_SZ=$(stat -c %s "$PROD/boot.img")
+          R_END=$((0x81000000 + NEW_RAMDISK))
+          printf 'PASS 1: BOOT_SZ=%d B (limit 33554432 B) | R_END=0x%08x (limit strictly below 0x82000000)\n' "$BOOT_SZ" "$R_END"
+
+          # Automatic fallback: strip non-English XMLs and unreferenced non-Latin/CJK fonts if still over limit
+          if [ "$BOOT_SZ" -gt 33554432 ] || [ "$R_END" -ge $((0x82000000)) ]; then
+            echo "=== Over limit after Pass 1; running English-only ramdisk strip ==="
+            python3 - "$RAMDISK_RAW" "$RAMDISK_EN" <<'EOF'
+          import os, re, sys
+
+          src, dst = sys.argv[1], sys.argv[2]
+          raw = open(src, 'rb').read()
+
+          lang_pat = re.compile(r'(?:^|/)(?:twres|res)/languages/([^/]+\.xml)$', re.I)
+          font_dir_pat = re.compile(r'(?:^|/)(?:twres|system)/fonts/([^/]+\.(?:ttf|ttc|otf))$', re.I)
+          non_latin_pat = re.compile(
+              r'(?i)(cjk|fallback|arabic|naskh|nastaliq|hebrew|devanagari|thai|'
+              r'bengali|tamil|telugu|kannada|malayalam|gujarati|gurmukhi|oriya|'
+              r'sinhala|myanmar|khmer|tibetan|georgian|armenian|ethiopic|cherokee|'
+              r'hangul|korean|emoji|notosanslao|[-_](?:sc|tc|jp|kr|hk|cn|tw)(?:[-_.]|$))'
+          )
+          keep_font_pat = re.compile(r'(?i)^(roboto|droidsans(?:mono)?\.ttf$)')
+          ref_pat = re.compile(rb'filename\s*=\s*["\']([^"\']+\.(?:ttf|ttc|otf))["\']', re.I)
+
+          entries = []
+          pos = 0
+          trailer = b''
+          while pos + 110 <= len(raw):
+              magic = raw[pos:pos + 6]
+              if magic not in (b'070701', b'070702'):
+                  raise SystemExit(f'Unexpected cpio magic {magic!r} at offset {pos}')
+              mode = int(raw[pos + 14:pos + 22], 16)
+              fsz = int(raw[pos + 54:pos + 62], 16)
+              nsz = int(raw[pos + 94:pos + 102], 16)
+              data_start = (pos + 110 + nsz + 3) & ~3
+              data_end = data_start + fsz
+              next_pos = (data_end + 3) & ~3
+              name = raw[pos + 110:pos + 110 + nsz].rstrip(b'\0').decode('utf-8', 'replace')
+              chunk = raw[pos:next_pos]
+              if name == 'TRAILER!!!':
+                  trailer = chunk
+                  break
+              norm = name[2:] if name.startswith('./') else name
+              entries.append((norm, mode, fsz, raw[data_start:data_end], chunk))
+              pos = next_pos
+
+          def is_non_english_xml(norm):
+              m = lang_pat.search(norm)
+              if not m:
+                  return False
+              base = m.group(1).lower()
+              return not (base == 'en.xml' or base.startswith(('en_', 'en-')))
+
+          referenced = set()
+          for norm, mode, fsz, data, _ in entries:
+              if (mode & 0xF000) == 0x8000 and norm.lower().endswith('.xml') and ('twres/' in norm or norm.startswith('res/')):
+                  if is_non_english_xml(norm):
+                      continue
+                  for m in ref_pat.findall(data):
+                      referenced.add(os.path.basename(m.decode('utf-8', 'ignore')).lower())
+
+          kept = bytearray()
+          saved = 0
+          dropped = []
+          for norm, mode, fsz, _, chunk in entries:
+              drop = False
+              if is_non_english_xml(norm):
+                  drop = True
+              else:
+                  fm = font_dir_pat.search(norm)
+                  if fm:
+                      base = fm.group(1)
+                      if (
+                          non_latin_pat.search(base)
+                          and not keep_font_pat.search(base)
+                          and base.lower() not in referenced
+                      ):
+                          drop = True
+              if drop:
+                  saved += fsz
+                  dropped.append((fsz, norm))
+              else:
+                  kept.extend(chunk)
+
+          kept.extend(trailer)
+          rem = len(kept) % 512
+          if rem:
+              kept.extend(b'\0' * (512 - rem))
+          open(dst, 'wb').write(kept)
+
+          for fsz, norm in sorted(dropped, reverse=True):
+              print(f'  dropped {fsz:>9d} B  {norm}')
+          print(f'Total dropped: {len(dropped)} files, {saved} B ({saved / 1048576:.2f} MiB)')
+          EOF
+
+            xz --check=crc32 --lzma2=preset=9,dict=16MiB < "$RAMDISK_EN" > "$RAMDISK_XZ"
+            NEW_RAMDISK=$(stat -c %s "$RAMDISK_XZ")
+            build_boot
+            BOOT_SZ=$(stat -c %s "$PROD/boot.img")
+            R_END=$((0x81000000 + NEW_RAMDISK))
+            printf 'PASS 2: BOOT_SZ=%d B (limit 33554432 B) | R_END=0x%08x (limit strictly below 0x82000000)\n' "$BOOT_SZ" "$R_END"
+          fi
+
+          rm -f "$RAMDISK_RAW" "$RAMDISK_EN"
+
+          if [ "$BOOT_SZ" -gt 33554432 ] || [ "$R_END" -ge $((0x82000000)) ]; then
+            echo "::error::Still over size or R_END limit - trim recovery/root files shown above"
+            exit 1
+          fi
+          ls -lh "$PROD/boot.img"
+
+      - name: Inspect boot image contents on failure
+        if: failure()
+        run: |
+          PROD="$OUT_DIR/target/product/channel"
+          ls -lh "$PROD/kernel" "$PROD/ramdisk-recovery.img" "$PROD/ramdisk-recovery-xz.img" "$PROD/boot.img" 2>/dev/null || true
+          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
+          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 30 || true
+
+      - name: Show disk usage
+        if: always()
+        run: df -h / /mnt
+
+      - name: Upload PitchBlack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pbrp-channel-boot
+          path: /home/runner/pbrp_out/target/product/channel/boot.img
+          if-no-files-found: error
