@@ -56,6 +56,7 @@ jobs:
           repo init --depth=1 -u https://github.com/PitchBlackRecoveryProject/manifest_pb.git -b "$PBRP_MANIFEST_BRANCH"
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
           rm -rf /mnt/pbrp/.repo
+          df -h / /mnt
 
       - name: Generate device tree from boot.img
         run: |
@@ -106,39 +107,54 @@ jobs:
 
           BOARD_CFG="$DEV_DIR/BoardConfig.mk"
           printf '\n' >> "$BOARD_CFG"
-          grep -q "BOARD_USES_RECOVERY_AS_BOOT" "$BOARD_CFG" || echo "BOARD_USES_RECOVERY_AS_BOOT := true" >> "$BOARD_CFG"
 
-          if grep -qE "^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE" "$BOARD_CFG"; then
-            sed -i -E "s|^[[:space:]]*BOARD_BOOTIMAGE_PARTITION_SIZE.*|BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432|" "$BOARD_CFG"
+          # Force recovery-as-boot, 32 MiB boot limit, theme, FBE v1 flags, and safe size trims
+          for flag in \
+            "BOARD_USES_RECOVERY_AS_BOOT := true" \
+            "BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432" \
+            "TW_THEME := portrait_hdpi" \
+            "TW_EXCLUDE_TWRPAPP := true" \
+            "TW_EXCLUDE_LPDUMP := true" \
+            "TW_EXCLUDE_PYTHON := true" \
+            "TW_EXCLUDE_NANO := true" \
+            "TW_EXCLUDE_BASH := true" \
+            "TW_EXCLUDE_TZDATA := true" \
+            "TW_EXCLUDE_SUPERSU := true" \
+            "TW_EXTRA_LANGUAGES := false" \
+            "TW_NO_EXFAT_FUSE := true" \
+            "TW_INCLUDE_CRYPTO := true" \
+            "TW_INCLUDE_CRYPTO_FBE := true" \
+            "PLATFORM_SECURITY_PATCH := 2026-12-01" \
+            "VENDOR_SECURITY_PATCH := 2021-02-01"; do
+            key="${flag%% :=*}"
+            if grep -qE "^[[:space:]]*${key}[[:space:]]*[:+?]?=" "$BOARD_CFG"; then
+              sed -i -E "s|^[[:space:]]*${key}[[:space:]]*[:+?]?=.*|${flag}|" "$BOARD_CFG"
+            else
+              echo "$flag" >> "$BOARD_CFG"
+            fi
+          done
+
+          # Only exclude default USB init if the device tree provides its own USB rc
+          mkdir -p "$DEV_DIR/recovery/root"
+          if [ -f "$DEV_DIR/recovery/root/init.recovery.qcom.usb.rc" ]; then
+            echo "import /init.recovery.qcom.usb.rc" > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
+            if grep -qE "^[[:space:]]*TW_EXCLUDE_DEFAULT_USB_INIT[[:space:]]*[:+?]?=" "$BOARD_CFG"; then
+              sed -i -E "s|^[[:space:]]*TW_EXCLUDE_DEFAULT_USB_INIT[[:space:]]*[:+?]?=.*|TW_EXCLUDE_DEFAULT_USB_INIT := true|" "$BOARD_CFG"
+            else
+              echo "TW_EXCLUDE_DEFAULT_USB_INIT := true" >> "$BOARD_CFG"
+            fi
           else
-            echo "BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432" >> "$BOARD_CFG"
+            : > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
           fi
 
-          # FBE v1 decryption flags + exact LineageOS 22.2 security patch dates
-          cat <<'EOF' >> "$BOARD_CFG"
-
-          TW_INCLUDE_CRYPTO := true
-          TW_INCLUDE_CRYPTO_FBE := true
-          PLATFORM_SECURITY_PATCH := 2026-12-01
-          VENDOR_SECURITY_PATCH := 2021-02-01
-          EOF
-
-          # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
-          printf '\n' >> "$DEV_DIR/device.mk"
-          cat <<'EOF' >> "$DEV_DIR/device.mk"
-
-          PRODUCT_PACKAGES += servicemanager hwservicemanager
-          EOF
-
           # Mount /vendor as squashfs and start Qualcomm crypto stack
-          mkdir -p "$DEV_DIR/recovery/root"
-          cat <<'EOF' > "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
-          import /init.recovery.qcom.usb.rc
+          cat <<'EOF' >> "$DEV_DIR/recovery/root/init.recovery.qcom.rc"
 
           on fs
               wait /dev/block/platform/soc/7824900.sdhci
               symlink /dev/block/platform/soc/7824900.sdhci /dev/block/bootdevice
 
+              wait /dev/block/bootdevice/by-name/vendor${ro.boot.slot_suffix}
               mount squashfs /dev/block/bootdevice/by-name/vendor${ro.boot.slot_suffix} /vendor ro
               mount ext4 /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /vendor/firmware_mnt ro nosuid nodev context=u:object_r:firmware_file:s0
               mount ext4 /dev/block/bootdevice/by-name/dsp${ro.boot.slot_suffix} /vendor/dsp ro nosuid nodev barrier=1,defcontext=u:object_r:adsprpcd_file:s0
@@ -180,12 +196,16 @@ jobs:
               seclabel u:r:recovery:s0
           EOF
 
-          # 5-field AOSP recovery.fstab matching /vendor/etc/fstab.qcom
+          grep -E "^(BOARD_USES_RECOVERY_AS_BOOT|BOARD_BOOTIMAGE_PARTITION_SIZE|TW_|PLATFORM_SECURITY_PATCH|VENDOR_SECURITY_PATCH)" "$BOARD_CFG" || true
+
+          # HIDL service manager required for keymaster@4.0 and gatekeeper@1.0
+          printf '\nPRODUCT_PACKAGES += servicemanager hwservicemanager\n' >> "$DEV_DIR/device.mk"
+
+          # 5-field AOSP recovery.fstab matching /vendor/etc/fstab.qcom (squashfs /vendor only)
           mkdir -p "$DEV_DIR/recovery/root/system/etc"
           cat <<'EOF' > "$DEV_DIR/recovery/root/system/etc/recovery.fstab"
           /dev/block/by-name/system                     /system               ext4     ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
           /dev/block/by-name/vendor                     /vendor               squashfs ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
-          /dev/block/by-name/vendor                     /vendor               ext4     ro,barrier=1,discard                                                                                        wait,slotselect,first_stage_mount
           /dev/block/bootdevice/by-name/userdata        /data                 f2fs     rw,discard,nosuid,nodev,noatime,nodiratime,nobarrier,inline_xattr,inline_data,reserve_root=32768,resgid=1065  wait,check,formattable,latemount,fileencryption=ice,quota,reservedsize=128M
           /devices/platform/soc/7864900.sdhci/mmc_host* auto                  auto     nosuid,nodev                                                                                                wait,voldmanaged=sdcard1:auto,encryptable=userdata
           /dev/block/zram0                              none                  swap     defaults                                                                                                    zramsize=2147483648,max_comp_streams=8
@@ -246,12 +266,18 @@ jobs:
 
           # Bypass PitchBlack roomservice.py (device tree is already local and .repo was pruned)
           if [ -f vendor/pb/build/tools/roomservice.py ]; then
-            printf 'import sys\nprint("Skipping roomservice.py (local device tree)", file=sys.stderr)\nsys.exit(0)\n' > vendor/pb/build/tools/roomservice.py
+            printf '#!/usr/bin/env python3\nimport sys\nprint("Skipping roomservice.py (local device tree)", file=sys.stderr)\nsys.exit(0)\n' > vendor/pb/build/tools/roomservice.py
+            chmod +x vendor/pb/build/tools/roomservice.py
             echo "Bypassed vendor/pb/build/tools/roomservice.py"
           fi
 
           source build/envsetup.sh
           lunch pb_channel-eng
+
+          # Log memory and disk every minute so a killed run shows why
+          (while true; do date; free -h; df -h / /mnt; sleep 60; done) &
+          MONITOR=$!
+          trap 'kill $MONITOR 2>/dev/null || true' EXIT
 
           # Ensure task_profiles.json exists in $OUT_DIR before ramdisk packaging
           if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
@@ -266,11 +292,24 @@ jobs:
             fi
           fi
 
-          mka -j4 recoveryimage
+          mka -j4 bootimage
+          ls -lh "$OUT_DIR/target/product/channel/boot.img"
+
+      - name: Inspect boot image contents on failure
+        if: failure()
+        run: |
+          PROD="$OUT_DIR/target/product/channel"
+          ls -lh "$PROD/kernel" "$PROD/ramdisk-recovery.img" "$PROD/boot.img" 2>/dev/null || true
+          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
+          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 30 || true
+
+      - name: Show disk usage
+        if: always()
+        run: df -h / /mnt
 
       - name: Upload PitchBlack artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pbrp-channel-recovery
-          path: /home/runner/pbrp_out/target/product/channel/recovery.img
+          name: pbrp-channel-boot
+          path: /home/runner/pbrp_out/target/product/channel/boot.img
           if-no-files-found: error
