@@ -203,6 +203,28 @@ jobs:
         run: |
           cd /mnt/pbrp
           export ALLOW_MISSING_DEPENDENCIES=true
+          DEV_DIR=/mnt/pbrp/device/motorola/channel
+
+          echo "=== device.mk before patch (lines 18-32) ==="
+          sed -n '18,32p' "$DEV_DIR/device.mk"
+
+          # Replace obsolete PRODUCT_STATIC_BOOT_CONTROL_HAL across all device .mk files
+          sed -i -E 's/\bPRODUCT_STATIC_BOOT_CONTROL_HAL[[:space:]]*[:+?]?=/PRODUCT_PACKAGES +=/g' "$DEV_DIR"/*.mk
+          sed -i 's/\bPRODUCT_STATIC_BOOT_CONTROL_HAL\b/PRODUCT_PACKAGES/g' "$DEV_DIR"/*.mk
+
+          echo "=== device.mk after patch (lines 18-32) ==="
+          sed -n '18,32p' "$DEV_DIR/device.mk"
+
+          # Fail immediately if any active assignment remains
+          if grep -rnE '^[[:space:]]*[^#]*PRODUCT_STATIC_BOOT_CONTROL_HAL' "$DEV_DIR"/*.mk; then
+            echo "::error::PRODUCT_STATIC_BOOT_CONTROL_HAL is still present above"
+            exit 1
+          fi
+
+          # Ensure task_profiles.json is requested if absent
+          grep -q "task_profiles.json" "$DEV_DIR/device.mk" || printf '\nPRODUCT_PACKAGES += task_profiles.json\n' >> "$DEV_DIR/device.mk"
+
+          # Patch stale -ndk_platform AIDL suffix to -ndk where present
           python3 - <<'EOF'
           import pathlib, re
           targets = [
@@ -221,8 +243,23 @@ jobs:
                           p.write_text(new, errors='surrogateescape')
                           print('patched ndk_platform:', p)
           EOF
+
           source build/envsetup.sh
           lunch pb_channel-eng
+
+          # Ensure task_profiles.json exists in $OUT_DIR before ramdisk packaging
+          if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
+            mka -j4 task_profiles.json || true
+          fi
+          if [ ! -f "$OUT_DIR/target/product/channel/system/etc/task_profiles.json" ]; then
+            TP_SRC=$(find /mnt/pbrp/system/core/libprocessgroup -name "task_profiles.json" -print -quit 2>/dev/null || true)
+            if [ -n "$TP_SRC" ]; then
+              mkdir -p "$OUT_DIR/target/product/channel/system/etc"
+              cp "$TP_SRC" "$OUT_DIR/target/product/channel/system/etc/task_profiles.json"
+              echo "Copied fallback task_profiles.json from $TP_SRC"
+            fi
+          fi
+
           mka -j4 recoveryimage
 
       - name: Upload PitchBlack artifact
