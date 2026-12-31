@@ -380,14 +380,20 @@ jobs:
           fi
 
           echo "=== recovery/root breakdown ==="
-          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
-          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 25 || true
+          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr > /tmp/du_top.txt || true
+          head -n 20 /tmp/du_top.txt || true
+          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr > /tmp/du_all.txt || true
+          head -n 25 /tmp/du_all.txt || true
+          rm -f /tmp/du_top.txt /tmp/du_all.txt
 
-          # Decompress ramdisk-recovery.img to raw cpio for single-stream CRC32 XZ recompression
+          # Decompress ramdisk-recovery.img for progressive single-stream CRC32 XZ shrinking
           RAMDISK_IN="$PROD/ramdisk-recovery.img"
           RAMDISK_RAW="$PROD/ramdisk-recovery-raw.cpio"
-          RAMDISK_EN="$PROD/ramdisk-recovery-en.cpio"
+          RAMDISK_STAGE="$PROD/ramdisk-recovery-stage.cpio"
           RAMDISK_XZ="$PROD/ramdisk-recovery-xz.img"
+          TARGET_RAMDISK=15204352  # 14.5 MiB target (leaves headroom under 16 MiB for LineageOS + Magisk)
+          HARD_RAMDISK=16777216    # 16.0 MiB hard limit (R_END strictly below 0x82000000)
+
           OLD_RAMDISK=$(stat -c %s "$RAMDISK_IN")
           MAGIC=$(python3 -c "import sys; print(open(sys.argv[1],'rb').read(6).hex())" "$RAMDISK_IN")
           echo "ramdisk-recovery.img magic=$MAGIC size=$OLD_RAMDISK B"
@@ -404,6 +410,12 @@ jobs:
               ;;
           esac
 
+          echo "=== twres/fonts inventory ==="
+          ls -lh "$PROD/recovery/root/twres/fonts" 2>/dev/null || true
+
+          LLVM_BIN=$(find /mnt/pbrp/prebuilts/clang/host/linux-x86 -maxdepth 3 -type f -name llvm-objcopy -printf '%h\n' 2>/dev/null | sort -V | tail -n 1 || true)
+          echo "LLVM_BIN=${LLVM_BIN:-none}"
+
           build_boot() {
             "$OUT_DIR/host/linux-x86/bin/mkbootimg" \
               --kernel "$PROD/kernel" \
@@ -419,23 +431,26 @@ jobs:
               --output "$PROD/boot.img"
           }
 
-          xz --check=crc32 --lzma2=preset=9,dict=16MiB < "$RAMDISK_RAW" > "$RAMDISK_XZ"
-          NEW_RAMDISK=$(stat -c %s "$RAMDISK_XZ")
-          KERNEL_SZ=$(stat -c %s "$PROD/kernel")
-          echo "PASS 1: KERNEL=$KERNEL_SZ B | RAMDISK_OLD=$OLD_RAMDISK B | RAMDISK_XZ=$NEW_RAMDISK B | SAVED=$((OLD_RAMDISK - NEW_RAMDISK)) B"
-          build_boot
+          pack_and_measure() {
+            local label="$1"
+            local cpio_in="$2"
+            xz --check=crc32 --lzma2=preset=9e,dict=16MiB < "$cpio_in" > "$RAMDISK_XZ"
+            NEW_RAMDISK=$(stat -c %s "$RAMDISK_XZ")
+            build_boot
+            BOOT_SZ=$(stat -c %s "$PROD/boot.img")
+            R_END=$((0x81000000 + NEW_RAMDISK))
+            printf '%s: RAMDISK_XZ=%d B (%.2f MiB) | BOOT_SZ=%d B (%.2f MiB) | R_END=0x%08x\n' \
+              "$label" "$NEW_RAMDISK" "$(python3 -c "print($NEW_RAMDISK/1048576)")" \
+              "$BOOT_SZ" "$(python3 -c "print($BOOT_SZ/1048576)")" "$R_END"
+          }
 
-          BOOT_SZ=$(stat -c %s "$PROD/boot.img")
-          R_END=$((0x81000000 + NEW_RAMDISK))
-          printf 'PASS 1: BOOT_SZ=%d B (limit 33554432 B) | R_END=0x%08x (limit strictly below 0x82000000)\n' "$BOOT_SZ" "$R_END"
+          shrink_cpio() {
+            local mode_arg="$1"
+            python3 - "$RAMDISK_RAW" "$RAMDISK_STAGE" "$LLVM_BIN" "$mode_arg" <<'EOF'
+          import os, re, subprocess, sys, tempfile
 
-          # Automatic fallback: strip non-English XMLs and unreferenced non-Latin/CJK fonts if still over limit
-          if [ "$BOOT_SZ" -gt 33554432 ] || [ "$R_END" -ge $((0x82000000)) ]; then
-            echo "=== Over limit after Pass 1; running English-only ramdisk strip ==="
-            python3 - "$RAMDISK_RAW" "$RAMDISK_EN" <<'EOF'
-          import os, re, sys
-
-          src, dst = sys.argv[1], sys.argv[2]
+          src, dst, llvm_bin, pass_mode = sys.argv[1:5]
+          drop_optional_bins = (pass_mode == 'pass3')
           raw = open(src, 'rb').read()
 
           lang_pat = re.compile(r'(?:^|/)(?:twres|res)/languages/([^/]+\.xml)$', re.I)
@@ -446,30 +461,42 @@ jobs:
               r'sinhala|myanmar|khmer|tibetan|georgian|armenian|ethiopic|cherokee|'
               r'hangul|korean|emoji|notosanslao|[-_](?:sc|tc|jp|kr|hk|cn|tw)(?:[-_.]|$))'
           )
-          keep_font_pat = re.compile(r'(?i)^(roboto|droidsans(?:mono)?\.ttf$)')
           ref_pat = re.compile(rb'filename\s*=\s*["\']([^"\']+\.(?:ttf|ttc|otf))["\']', re.I)
+          fallback_ref_pat = re.compile(
+              rb'(filename\s*=\s*["\'](?:[^"\']*/)?)DroidSansFallback\.ttf(["\'])', re.I
+          )
 
-          entries = []
-          pos = 0
-          trailer = b''
-          while pos + 110 <= len(raw):
-              magic = raw[pos:pos + 6]
-              if magic not in (b'070701', b'070702'):
-                  raise SystemExit(f'Unexpected cpio magic {magic!r} at offset {pos}')
-              mode = int(raw[pos + 14:pos + 22], 16)
-              fsz = int(raw[pos + 54:pos + 62], 16)
-              nsz = int(raw[pos + 94:pos + 102], 16)
-              data_start = (pos + 110 + nsz + 3) & ~3
-              data_end = data_start + fsz
-              next_pos = (data_end + 3) & ~3
-              name = raw[pos + 110:pos + 110 + nsz].rstrip(b'\0').decode('utf-8', 'replace')
-              chunk = raw[pos:next_pos]
-              if name == 'TRAILER!!!':
-                  trailer = chunk
-                  break
-              norm = name[2:] if name.startswith('./') else name
-              entries.append((norm, mode, fsz, raw[data_start:data_end], chunk))
-              pos = next_pos
+          def parse_cpio(buf):
+              out, pos, trailer = [], 0, b''
+              while pos + 110 <= len(buf):
+                  magic = buf[pos:pos + 6]
+                  if magic not in (b'070701', b'070702'):
+                      raise SystemExit(f'Unexpected cpio magic {magic!r} at offset {pos}')
+                  mode = int(buf[pos + 14:pos + 22], 16)
+                  nlink = int(buf[pos + 38:pos + 46], 16)
+                  fsz = int(buf[pos + 54:pos + 62], 16)
+                  nsz = int(buf[pos + 94:pos + 102], 16)
+                  name_bytes = buf[pos + 110:pos + 110 + nsz]
+                  data_start = (pos + 110 + nsz + 3) & ~3
+                  data_end = data_start + fsz
+                  next_pos = (data_end + 3) & ~3
+                  name = name_bytes.rstrip(b'\0').decode('utf-8', 'replace')
+                  if name == 'TRAILER!!!':
+                      trailer = buf[pos:next_pos]
+                      break
+                  norm = name[2:] if name.startswith('./') else name
+                  out.append({
+                      'hdr': bytearray(buf[pos:pos + 110]),
+                      'magic': magic,
+                      'mode': mode,
+                      'nlink': nlink,
+                      'name_bytes': name_bytes,
+                      'name': name,
+                      'norm': norm,
+                      'data': buf[data_start:data_end],
+                  })
+                  pos = next_pos
+              return out, trailer
 
           def is_non_english_xml(norm):
               m = lang_pat.search(norm)
@@ -478,61 +505,216 @@ jobs:
               base = m.group(1).lower()
               return not (base == 'en.xml' or base.startswith(('en_', 'en-')))
 
+          entries, trailer = parse_cpio(raw)
+
+          # Pick an existing Latin font in twres/fonts to redirect DroidSansFallback.ttf references
+          twres_latin_fonts = {}
+          for e in entries:
+              if (e['mode'] & 0xF000) != 0x8000 or not e['data']:
+                  continue
+              m = re.match(r'^twres/fonts/([^/]+\.(?:ttf|otf))$', e['norm'], re.I)
+              if m and not non_latin_pat.search(m.group(1)):
+                  twres_latin_fonts[m.group(1).lower()] = m.group(1)
+
+          replacement_font = None
+          for pref in ('roboto-regular.ttf', 'robotocondensed-regular.ttf', 'roboto-medium.ttf', 'droidsans.ttf'):
+              if pref in twres_latin_fonts:
+                  replacement_font = twres_latin_fonts[pref]
+                  break
+          if not replacement_font and twres_latin_fonts:
+              replacement_font = sorted(twres_latin_fonts.values())[0]
+
+          dropped_xml_bytes = 0
+          dropped_font_bytes = 0
+          dropped_bin_bytes = 0
+          stripped_bytes = 0
+          dropped_list = []
+
+          # 1) Drop non-English language XMLs
+          kept = []
+          for e in entries:
+              if is_non_english_xml(e['norm']) and e['nlink'] <= 1:
+                  dropped_xml_bytes += len(e['data'])
+                  dropped_list.append((len(e['data']), e['norm']))
+              else:
+                  kept.append(e)
+
+          # 2) Redirect DroidSansFallback.ttf references inside kept theme XMLs if replacement exists
+          redirected = 0
+          if replacement_font:
+              rep_b = replacement_font.encode('utf-8')
+              for e in kept:
+                  if (e['mode'] & 0xF000) == 0x8000 and e['norm'].lower().endswith('.xml') and (
+                      e['norm'].startswith('twres/') or e['norm'].startswith('res/')
+                  ):
+                      new_d, cnt = fallback_ref_pat.subn(rb'\1' + rep_b + rb'\2', e['data'])
+                      if cnt:
+                          e['data'] = new_d
+                          redirected += cnt
+              print(f'Redirected {redirected} DroidSansFallback.ttf XML ref(s) -> {replacement_font}')
+          else:
+              print('Warning: no Latin replacement font found in twres/fonts; keeping DroidSansFallback.ttf refs')
+
+          # Collect remaining referenced font basenames
           referenced = set()
-          for norm, mode, fsz, data, _ in entries:
-              if (mode & 0xF000) == 0x8000 and norm.lower().endswith('.xml') and ('twres/' in norm or norm.startswith('res/')):
-                  if is_non_english_xml(norm):
-                      continue
-                  for m in ref_pat.findall(data):
+          for e in kept:
+              if (e['mode'] & 0xF000) == 0x8000 and e['norm'].lower().endswith('.xml') and (
+                  e['norm'].startswith('twres/') or e['norm'].startswith('res/')
+              ):
+                  for m in ref_pat.findall(e['data']):
                       referenced.add(os.path.basename(m.decode('utf-8', 'ignore')).lower())
 
-          kept = bytearray()
-          saved = 0
-          dropped = []
-          for norm, mode, fsz, _, chunk in entries:
-              drop = False
-              if is_non_english_xml(norm):
-                  drop = True
-              else:
-                  fm = font_dir_pat.search(norm)
-                  if fm:
-                      base = fm.group(1)
+          # 3) Drop DroidSansFallback.ttf (if unreferenced) + unreferenced non-Latin/CJK fonts
+          next_kept = []
+          for e in kept:
+              fm = font_dir_pat.search(e['norm'])
+              if fm and e['nlink'] <= 1:
+                  base = fm.group(1)
+                  if non_latin_pat.search(base) and base.lower() not in referenced:
+                      dropped_font_bytes += len(e['data'])
+                      dropped_list.append((len(e['data']), e['norm']))
+                      continue
+              next_kept.append(e)
+          kept = next_kept
+
+          # 4) Pass 3 optional binary drops (non-essential for LineageOS-app Magisk + FBE recovery)
+          if drop_optional_bins:
+              opt_drop = {'system/bin/magiskboot', 'system/bin/update_engine_sideload'}
+              next_kept = []
+              for e in kept:
+                  if e['norm'] in opt_drop and e['nlink'] <= 1:
+                      dropped_bin_bytes += len(e['data'])
+                      dropped_list.append((len(e['data']), e['norm']))
+                  else:
+                      next_kept.append(e)
+              kept = next_kept
+
+              # Only drop libchrome.so if zero kept ELFs need it and no kept file mentions it
+              libchrome_idx = [i for i, e in enumerate(kept) if e['norm'] == 'system/lib64/libchrome.so' and e['nlink'] <= 1]
+              if libchrome_idx:
+                  in_use = False
+                  llvm_readelf = os.path.join(llvm_bin, 'llvm-readelf') if llvm_bin else ''
+                  for i, e in enumerate(kept):
+                      if i in libchrome_idx or (e['mode'] & 0xF000) != 0x8000:
+                          continue
+                      if b'libchrome.so' in e['data']:
+                          in_use = True
+                          break
+                      if llvm_readelf and os.path.isfile(llvm_readelf) and e['data'][:4] == b'\x7fELF':
+                          with tempfile.NamedTemporaryFile(delete=True) as tf:
+                              tf.write(e['data'])
+                              tf.flush()
+                              r = subprocess.run([llvm_readelf, '-d', tf.name], capture_output=True, text=True)
+                              if 'libchrome.so' in r.stdout:
+                                  in_use = True
+                                  break
+                  if not in_use:
+                      idx = libchrome_idx[0]
+                      dropped_bin_bytes += len(kept[idx]['data'])
+                      dropped_list.append((len(kept[idx]['data']), kept[idx]['norm']))
+                      del kept[idx]
+                      print('Dropped unreferenced system/lib64/libchrome.so')
+                  else:
+                      print('Kept system/lib64/libchrome.so (still referenced)')
+
+          # 5) Strip .gnu_debugdata, .comment, and DWARF debug info using AOSP llvm-objcopy
+          llvm_objcopy = os.path.join(llvm_bin, 'llvm-objcopy') if llvm_bin else ''
+          stripped_count = 0
+          if llvm_objcopy and os.path.isfile(llvm_objcopy):
+              with tempfile.TemporaryDirectory() as td:
+                  tin = os.path.join(td, 'in.elf')
+                  tout = os.path.join(td, 'out.elf')
+                  for e in kept:
                       if (
-                          non_latin_pat.search(base)
-                          and not keep_font_pat.search(base)
-                          and base.lower() not in referenced
+                          (e['mode'] & 0xF000) != 0x8000
+                          or len(e['data']) < 16384
+                          or e['norm'].endswith('.ko')
+                          or e['data'][:4] != b'\x7fELF'
                       ):
-                          drop = True
-              if drop:
-                  saved += fsz
-                  dropped.append((fsz, norm))
-              else:
-                  kept.extend(chunk)
+                          continue
+                      open(tin, 'wb').write(e['data'])
+                      if os.path.exists(tout):
+                          os.remove(tout)
+                      r = subprocess.run(
+                          [llvm_objcopy, '--remove-section=.gnu_debugdata', '--remove-section=.comment', '--strip-debug', tin, tout],
+                          capture_output=True,
+                      )
+                      if r.returncode == 0 and os.path.isfile(tout):
+                          nd = open(tout, 'rb').read()
+                          if nd[:4] == b'\x7fELF' and len(nd) < len(e['data']):
+                              stripped_bytes += len(e['data']) - len(nd)
+                              e['data'] = nd
+                              stripped_count += 1
+          else:
+              print('Warning: llvm-objcopy not found; skipping ELF debug strip')
 
-          kept.extend(trailer)
-          rem = len(kept) % 512
+          # 6) Pack directories first (parent before child), then single-link files grouped by extension, keeping hardlinks in original order
+          def sort_key(item):
+              idx, e = item
+              if (e['mode'] & 0xF000) == 0x4000:
+                  return (0, e['norm'].count('/'), '', '', e['norm'])
+              if (e['mode'] & 0xF000) == 0x8000 and e['nlink'] > 1:
+                  return (2, idx, '', '', e['norm'])
+              ext = os.path.splitext(e['norm'])[1].lower()
+              return (1, 0, ext, os.path.basename(e['norm']), e['norm'])
+
+          kept = [e for _, e in sorted(enumerate(kept), key=sort_key)]
+
+          out = bytearray()
+          for e in kept:
+              d = e['data']
+              hdr = e['hdr']
+              hdr[54:62] = f'{len(d):08x}'.encode('ascii')
+              if e['magic'] == b'070702':
+                  hdr[102:110] = f'{sum(d) & 0xffffffff:08x}'.encode('ascii')
+              out.extend(hdr)
+              out.extend(e['name_bytes'])
+              npad = ((110 + len(e['name_bytes']) + 3) & ~3) - (110 + len(e['name_bytes']))
+              if npad:
+                  out.extend(b'\0' * npad)
+              out.extend(d)
+              dpad = ((len(d) + 3) & ~3) - len(d)
+              if dpad:
+                  out.extend(b'\0' * dpad)
+
+          out.extend(trailer)
+          rem = len(out) % 512
           if rem:
-              kept.extend(b'\0' * (512 - rem))
-          open(dst, 'wb').write(kept)
+              out.extend(b'\0' * (512 - rem))
+          open(dst, 'wb').write(out)
 
-          for fsz, norm in sorted(dropped, reverse=True):
-              print(f'  dropped {fsz:>9d} B  {norm}')
-          print(f'Total dropped: {len(dropped)} files, {saved} B ({saved / 1048576:.2f} MiB)')
+          print(f'[{pass_mode}] Dropped XML: {dropped_xml_bytes} B | Fonts: {dropped_font_bytes} B | Opt bins/libs: {dropped_bin_bytes} B')
+          print(f'[{pass_mode}] Stripped {stripped_count} ELFs, saved {stripped_bytes} B ({stripped_bytes/1048576:.2f} MiB)')
+          for sz, nm in sorted(dropped_list, reverse=True)[:15]:
+              print(f'  dropped {sz:>9d} B  {nm}')
+          print('Top 15 remaining files:')
+          for sz, nm in sorted(((len(e['data']), e['norm']) for e in kept), reverse=True)[:15]:
+              print(f'  kept    {sz:>9d} B  {nm}')
           EOF
+          }
 
-            xz --check=crc32 --lzma2=preset=9,dict=16MiB < "$RAMDISK_EN" > "$RAMDISK_XZ"
-            NEW_RAMDISK=$(stat -c %s "$RAMDISK_XZ")
-            build_boot
-            BOOT_SZ=$(stat -c %s "$PROD/boot.img")
-            R_END=$((0x81000000 + NEW_RAMDISK))
-            printf 'PASS 2: BOOT_SZ=%d B (limit 33554432 B) | R_END=0x%08x (limit strictly below 0x82000000)\n' "$BOOT_SZ" "$R_END"
+          pack_and_measure "PASS 1 (plain XZ 9e)" "$RAMDISK_RAW"
+
+          if [ "$NEW_RAMDISK" -gt "$TARGET_RAMDISK" ] || [ "$BOOT_SZ" -gt 33554432 ]; then
+            echo "=== Running PASS 2: English-only + DroidSansFallback redirect + ELF strip + sorted cpio ==="
+            shrink_cpio "pass2"
+            pack_and_measure "PASS 2" "$RAMDISK_STAGE"
           fi
 
-          rm -f "$RAMDISK_RAW" "$RAMDISK_EN"
+          if [ "$NEW_RAMDISK" -gt "$TARGET_RAMDISK" ] || [ "$BOOT_SZ" -gt 33554432 ]; then
+            echo "=== Running PASS 3: + drop magiskboot, update_engine_sideload, unreferenced libchrome.so ==="
+            shrink_cpio "pass3"
+            pack_and_measure "PASS 3" "$RAMDISK_STAGE"
+          fi
 
-          if [ "$BOOT_SZ" -gt 33554432 ] || [ "$R_END" -ge $((0x82000000)) ]; then
-            echo "::error::Still over size or R_END limit - trim recovery/root files shown above"
+          rm -f "$RAMDISK_RAW" "$RAMDISK_STAGE"
+
+          if [ "$BOOT_SZ" -gt 33554432 ] || [ "$NEW_RAMDISK" -ge "$HARD_RAMDISK" ]; then
+            echo "::error::Still over 32 MiB boot or 16 MiB ramdisk limit (R_END >= 0x82000000)"
             exit 1
+          fi
+          if [ "$NEW_RAMDISK" -gt "$TARGET_RAMDISK" ]; then
+            echo "::warning::Under hard 16 MiB limit, but tight for LineageOS first_stage_ramdisk + Magisk merge"
           fi
           ls -lh "$PROD/boot.img"
 
@@ -541,8 +723,11 @@ jobs:
         run: |
           PROD="$OUT_DIR/target/product/channel"
           ls -lh "$PROD/kernel" "$PROD/ramdisk-recovery.img" "$PROD/ramdisk-recovery-xz.img" "$PROD/boot.img" 2>/dev/null || true
-          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr | head -n 20 || true
-          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr | head -n 30 || true
+          du -sh "$PROD/recovery/root"/* 2>/dev/null | sort -hr > /tmp/du_top.txt || true
+          head -n 20 /tmp/du_top.txt || true
+          du -ah "$PROD/recovery/root" 2>/dev/null | sort -hr > /tmp/du_all.txt || true
+          head -n 30 /tmp/du_all.txt || true
+          rm -f /tmp/du_top.txt /tmp/du_all.txt
 
       - name: Show disk usage
         if: always()
