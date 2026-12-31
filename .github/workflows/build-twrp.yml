@@ -244,6 +244,12 @@ jobs:
                           print('patched ndk_platform:', p)
           EOF
 
+          # Bypass PitchBlack roomservice.py (device tree is already local and .repo was pruned)
+          if [ -f vendor/pb/build/tools/roomservice.py ]; then
+            printf 'import sys\nprint("Skipping roomservice.py (local device tree)", file=sys.stderr)\nsys.exit(0)\n' > vendor/pb/build/tools/roomservice.py
+            echo "Bypassed vendor/pb/build/tools/roomservice.py"
+          fi
+
           source build/envsetup.sh
           lunch pb_channel-eng
 
