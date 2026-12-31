@@ -271,6 +271,19 @@ jobs:
             echo "Bypassed vendor/pb/build/tools/roomservice.py"
           fi
 
+          # Register spoofed PLATFORM_VERSION (16.1.0) in CTS version list so ckati passes
+          CTS_VERS="cts/tests/tests/os/assets/platform_versions.txt"
+          if [ -f "$CTS_VERS" ]; then
+            if ! grep -qxF "16.1.0" "$CTS_VERS"; then
+              if [ -n "$(tail -c1 "$CTS_VERS")" ]; then
+                echo "" >> "$CTS_VERS"
+              fi
+              echo "16.1.0" >> "$CTS_VERS"
+              echo "Added 16.1.0 to $CTS_VERS"
+            fi
+            tail -n 5 "$CTS_VERS"
+          fi
+
           source build/envsetup.sh
           lunch pb_channel-eng
 
